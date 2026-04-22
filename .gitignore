@@ -1,0 +1,24 @@
+# Build artifacts
+build/
+*.c4z
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Test artifacts
+tests/.luacov
+tests/coverage/
+
+# Python (for driverpackager)
+__pycache__/
+*.pyc
+.venv/
