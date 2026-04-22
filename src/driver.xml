@@ -15,7 +15,7 @@
     <name>WLED CCT Driver</name>
     <created>2026-04-22</created>
     <modified>2026-04-22</modified>
-    <version>0.1.0</version>
+    <version>1.0.0</version>
 
     <!-- Driver type: generic Lua DriverWorks driver over IP -->
     <control>lua_gen</control>

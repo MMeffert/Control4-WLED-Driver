@@ -2,7 +2,7 @@
 
 A Control4 DriverWorks driver for [WLED](https://kno.wled.ge/) devices with native tunable-white (CCT) support. One driver instance per WLED segment, using the Lightv2 proxy for native color-wheel / brightness controls in Composer Pro and Navigator.
 
-**Status:** Design phase, pre-v0.1.0.
+**Status:** v1.0.0.
 
 ## Why this driver
 
@@ -37,4 +37,4 @@ See `docs/dev-notes.md` for ongoing development notes.
 
 ## License
 
-MIT (planned for v1 public release).
+MIT -- see [LICENSE](LICENSE).
