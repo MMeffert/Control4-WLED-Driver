@@ -1,0 +1,9 @@
+<Driver type="c4z" name="wled_cct" squishLua="false">
+ <Items>
+  <Item type="file" name="driver.xml" />
+  <Item type="file" name="driver.lua" />
+  <Item type="dir" c4zDir="lib" name="lib" recurse="true" exclude="false" />
+  <Item type="dir" c4zDir="www" name="www" recurse="true" exclude="false" />
+  <Item type="dir" c4zDir="icons" name="icons" recurse="true" exclude="false" />
+ </Items>
+</Driver>
