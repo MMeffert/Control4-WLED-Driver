@@ -163,8 +163,12 @@ function OnDriverInit()
     set_prop('Connection Status', 'Initializing')
     detect_capability_and_advertise(function(cap)
         log:warning('capability detected: %s', cap)
-        poll_once(true)           -- immediate first sync
+        poll_once(true)
         start_poll_loop()
+        populate_segment_list()
+        populate_preset_list()
+        if preset_timer then C4:KillTimer(preset_timer) end
+        preset_timer = C4:SetTimer(PRESET_REFRESH_MS, populate_preset_list, true)
     end)
 end
 
@@ -266,6 +270,63 @@ function ReceivedFromProxy(idBinding, strCommand, tParams)
     else
         log:warning('unhandled proxy command: %s', strCommand)
     end
+end
+
+-- ---------- custom actions ----------
+function ExecuteCommand(strCommand, tParams)
+    tParams = tParams or {}
+    log:info('custom command %s', strCommand)
+
+    if strCommand == 'Refresh Segments' then
+        populate_segment_list()
+
+    elseif strCommand == 'Activate Preset' then
+        local id = tonumber(tParams.PresetID)
+        if id then
+            local body = wled_api.build_preset(id)
+            http_post_json('/json/state', body, function(ok, _)
+                if ok then mark_online_if_was_offline() end
+                schedule_post_write_reconcile()
+            end)
+        else
+            log:warning('Activate Preset: invalid PresetID %s', tostring(tParams.PresetID))
+        end
+    end
+end
+
+-- ---------- dynamic dropdowns ----------
+function populate_segment_list()
+    http_get('/json/state', function(ok, body)
+        local list = { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15' }
+        if ok then
+            local parsed = wled_api.parse_state(body)
+            if parsed and parsed.seg then
+                list = {}
+                for _, s in ipairs(parsed.seg) do
+                    local name = (s.n and s.n ~= '') and s.n or '(unnamed)'
+                    table.insert(list, string.format('%d: %s', s.id, name))
+                end
+            end
+        end
+        C4:UpdateProperty('Segment', list[1] or '0')
+        if C4.UpdateProperty_List then C4:UpdateProperty_List('Segment', list) end
+    end)
+end
+
+function populate_preset_list()
+    http_get('/presets.json', function(ok, body)
+        local names = {}
+        if ok then
+            local presets = wled_api.parse_presets(body)
+            if presets then
+                for _, p in ipairs(presets) do
+                    table.insert(names, string.format('%d: %s', p.id, p.name))
+                end
+                set_prop('Preset Count', tostring(#presets))
+            end
+        end
+        if C4.UpdateCommandList then C4:UpdateCommandList('Activate Preset', 'PresetID', names) end
+    end)
 end
 
 -- Subsequent tasks add: poll_once, start_poll_loop, ReceivedFromProxy, ExecuteCommand, populate_segment_list, populate_preset_list.
