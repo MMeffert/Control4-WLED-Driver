@@ -10,6 +10,7 @@ local lu = require('luaunit')
 require('test_capability')
 require('test_state')
 require('test_wled_api')
+require('test_logger')
 -- Additional test files added as they are created
 
 os.exit(lu.LuaUnit.run())
