@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ========================================================================
+  WLED CCT Driver - Control4 DriverWorks manifest (driver.xml)
+  ========================================================================
+  Exposes a WLED segment as a native Lightv2 device in Control4.
+  One driver instance per WLED segment. Transport: HTTP JSON API (IP).
+  Properties here map to OnPropertyChanged handlers in driver.lua.
+  ======================================================================== -->
+<devicedata>
+    <copyright>Copyright 2026 Mitchell Meffert. Licensed MIT (planned).</copyright>
+    <creator>Mitchell Meffert</creator>
+    <manufacturer>WLED community</manufacturer>
+    <model>WLED CCT Driver</model>
+    <name>WLED CCT Driver</name>
+    <created>2026-04-22</created>
+    <modified>2026-04-22</modified>
+    <version>0.1.0</version>
+
+    <!-- Driver type: generic Lua DriverWorks driver over IP -->
+    <control>lua_gen</control>
+    <driver>DriverWorks</driver>
+    <controlmethod>ip</controlmethod>
+
+    <!-- Icons: bundled inside the .c4z (image_source="c4z"). Files live in src/icons/
+         and will be added in a later task; xmllint only validates syntax, not resources. -->
+    <small image_source="c4z">icons/icon_device_sm.png</small>
+    <large image_source="c4z">icons/icon_device_lg.png</large>
+
+    <!-- ================================================================
+         PROXIES
+         Lightv2 is the modern C4 light proxy (on/off, dimmer, color temp).
+         qty="2" follows the Hue_Scenes reference convention for light_v2
+         (the proxy historically consumes two proxy slots).
+         proxybindingid="5001" must match the connection id below and the
+         LIGHT_PROXY_BINDING constant used in driver.lua.
+         ================================================================ -->
+    <proxies qty="2">
+        <proxy proxybindingid="5001" name="WLED Segment" primary="True">light_v2</proxy>
+    </proxies>
+
+    <!-- ================================================================
+         CONFIG
+         Script, documentation, user-editable properties, and programmable
+         commands shown in Composer.
+         ================================================================ -->
+    <config>
+        <power_management>false</power_management>
+        <documentation file="www/driver_documentation.rtf"/>
+        <script file="driver.lua"/>
+
+        <!-- ==============================================================
+             PROPERTIES
+             Shown in Composer under the driver's Properties tab.
+             Read in Lua via Properties["Property Name"]; changes fire
+             OnPropertyChanged(name, value) -> dispatched to OPC handlers.
+             ============================================================== -->
+        <properties>
+            <!-- Read-only: populated from version tag by OnDriverInit() -->
+            <property>
+                <name>Driver Version</name>
+                <type>STRING</type>
+                <default>0.1.0</default>
+                <readonly>true</readonly>
+            </property>
+
+            <!-- IP/hostname of the WLED controller -->
+            <property>
+                <name>Controller IP Address</name>
+                <type>STRING</type>
+                <default />
+                <readonly>false</readonly>
+            </property>
+
+            <!-- WLED segment selector. Populated dynamically via SetPropertyAttribs
+                 after a successful poll (see Task 10). Default 0 = first segment. -->
+            <property>
+                <name>Segment</name>
+                <type>LIST</type>
+                <default>0</default>
+                <readonly>false</readonly>
+                <items>
+                    <item>0</item>
+                </items>
+            </property>
+
+            <!-- Override automatic capability detection (seglc).
+                 Auto = use decoded seglc; CCT = force 2-channel CCT; Brightness = single-channel. -->
+            <property>
+                <name>Segment Type Override</name>
+                <type>LIST</type>
+                <default>Auto</default>
+                <readonly>false</readonly>
+                <items>
+                    <item>Auto</item>
+                    <item>CCT</item>
+                    <item>Brightness</item>
+                </items>
+            </property>
+
+            <!-- Debug Logging: On enables Dbg() output in the Lua Output window. -->
+            <property>
+                <name>Debug Logging</name>
+                <type>LIST</type>
+                <default>Off</default>
+                <readonly>false</readonly>
+                <items>
+                    <item>Off</item>
+                    <item>On</item>
+                </items>
+            </property>
+
+            <!-- Read-only: populated from WLED /json/info response -->
+            <property>
+                <name>WLED Firmware Version</name>
+                <type>STRING</type>
+                <default />
+                <readonly>true</readonly>
+            </property>
+
+            <!-- Read-only: decoded capability for the selected segment (CCT / Brightness / Unknown) -->
+            <property>
+                <name>Detected Capability</name>
+                <type>STRING</type>
+                <default>Unknown</default>
+                <readonly>true</readonly>
+            </property>
+
+            <!-- Read-only: number of WLED presets available on the controller -->
+            <property>
+                <name>Preset Count</name>
+                <type>STRING</type>
+                <default>0</default>
+                <readonly>true</readonly>
+            </property>
+
+            <!-- Read-only: timestamp (or "never") of the most recent successful poll -->
+            <property>
+                <name>Last Poll</name>
+                <type>STRING</type>
+                <default>never</default>
+                <readonly>true</readonly>
+            </property>
+
+            <!-- Read-only: last HTTP result summary (OK / Offline / HTTP nnn / Initializing) -->
+            <property>
+                <name>Connection Status</name>
+                <type>STRING</type>
+                <default>Initializing</default>
+                <readonly>true</readonly>
+            </property>
+        </properties>
+
+        <!-- ==============================================================
+             COMMANDS
+             Exposed under the driver's programming events in Composer.
+             Invoked via ExecuteCommand() in driver.lua (see Task 10).
+             ============================================================== -->
+        <commands>
+            <!-- Re-query WLED for its segment list and refresh the Segment dropdown -->
+            <command>
+                <name>Refresh Segments</name>
+                <description>Query WLED for current segment list and update the Segment dropdown.</description>
+            </command>
+
+            <!-- Activate a saved WLED preset; PresetID dropdown populated dynamically -->
+            <command>
+                <name>Activate Preset</name>
+                <description>Activate a saved WLED preset.</description>
+                <params>
+                    <param>
+                        <name>PresetID</name>
+                        <type>LIST</type>
+                        <default />
+                    </param>
+                </params>
+            </command>
+        </commands>
+
+        <actions/>
+        <events/>
+    </config>
+
+    <!-- ================================================================
+         CONNECTIONS
+         Proxy binding for the Lightv2 light proxy.
+         id=5001 is the standard light proxy binding (5000-5999 = light range).
+         type=2 (Proxy) matches the Hue_Scenes reference convention for the
+         primary light_v2 connection; type=1 is reserved for Control/button
+         links (we don't expose button links in this driver).
+         ================================================================ -->
+    <connections>
+        <connection proxybindingid="5001">
+            <id>5001</id>
+            <facing>6</facing>
+            <connectionname>WLED Segment</connectionname>
+            <type>2</type>
+            <consumer>False</consumer>
+            <audiosource>False</audiosource>
+            <videosource>False</videosource>
+            <linelevel>False</linelevel>
+            <classes>
+                <class>
+                    <classname>LIGHT_V2</classname>
+                </class>
+            </classes>
+        </connection>
+    </connections>
+</devicedata>
