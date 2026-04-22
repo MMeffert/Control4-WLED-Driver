@@ -190,4 +190,82 @@ function OnDriverDestroyed()
     if after_write_timer then C4:KillTimer(after_write_timer) ; after_write_timer = nil end
 end
 
+-- ---------- proxy command dispatch ----------
+local function schedule_post_write_reconcile()
+    if after_write_timer then C4:KillTimer(after_write_timer) end
+    after_write_timer = C4:SetTimer(POST_WRITE_DELAY_MS, function()
+        poll_once(false)
+    end, false)
+end
+
+local function send_write(payload_opts)
+    local body = wled_api.build_write(payload_opts)
+    http_post_json('/json/state', body, function(ok, _)
+        if ok then mark_online_if_was_offline()
+        else
+            log:warning('write failed: offline_counter=%d', offline_fails)
+            -- writes do not themselves push offline count past threshold; leave poll loop to do that
+        end
+        schedule_post_write_reconcile()
+    end)
+end
+
+local function rate_to_ms(rate)
+    local n = tonumber(rate) or 0
+    if n < 0 then n = 0 end
+    return n
+end
+
+function ReceivedFromProxy(idBinding, strCommand, tParams)
+    tParams = tParams or {}
+    log:info('proxy command %s params=%s', strCommand, tostring(C4 and C4.JsonEncode and C4:JsonEncode(tParams) or ''))
+
+    local seg = segment_id_int()
+    local trans = rate_to_ms(tParams.RATE)
+
+    if strCommand == 'ON' then
+        local lvl = tonumber(tParams.LEVEL)
+        if lvl then
+            send_write({ segment_id=seg, on=true, bri=capability.pct_to_wled_bri(lvl), transition_ms=trans })
+        else
+            send_write({ segment_id=seg, on=true, transition_ms=trans })
+        end
+
+    elseif strCommand == 'OFF' then
+        send_write({ segment_id=seg, on=false, transition_ms=trans })
+
+    elseif strCommand == 'SET_LEVEL' then
+        local lvl = tonumber(tParams.LEVEL) or 0
+        if lvl <= 0 then
+            send_write({ segment_id=seg, on=false, transition_ms=trans })
+        else
+            send_write({ segment_id=seg, on=true, bri=capability.pct_to_wled_bri(lvl), transition_ms=trans })
+        end
+
+    elseif strCommand == 'RAMP_TO_LEVEL' then
+        local lvl = tonumber(tParams.LEVEL) or 0
+        local secs = tonumber(tParams.TIME_PERIOD_IN_SECONDS) or 0
+        local trans_ms = math.max(0, math.floor(secs * 1000))
+        if lvl <= 0 then
+            send_write({ segment_id=seg, on=false, transition_ms=trans_ms })
+        else
+            send_write({ segment_id=seg, on=true, bri=capability.pct_to_wled_bri(lvl), transition_ms=trans_ms })
+        end
+
+    elseif strCommand == 'SET_COLOR_TEMPERATURE' then
+        if prop('Detected Capability'):sub(1, 3) ~= 'CCT' then
+            log:warning('SET_COLOR_TEMPERATURE ignored: segment is not CCT')
+            return
+        end
+        local k = tonumber(tParams.COLOR_TEMPERATURE) or 2700
+        send_write({ segment_id=seg, cct=capability.kelvin_to_wled(k), transition_ms=trans })
+
+    elseif strCommand == 'GOTO_LAST_LEVEL' then
+        send_write({ segment_id=seg, on=true, transition_ms=trans })
+
+    else
+        log:warning('unhandled proxy command: %s', strCommand)
+    end
+end
+
 -- Subsequent tasks add: poll_once, start_poll_loop, ReceivedFromProxy, ExecuteCommand, populate_segment_list, populate_preset_list.
