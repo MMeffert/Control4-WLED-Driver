@@ -1,0 +1,81 @@
+-- wled_api.lua -- pure payload builders and response parsers for WLED JSON API.
+-- HTTP is handled in driver.lua; this module does not perform I/O.
+
+local M = {}
+
+-- Try Director's C4 JSON helper first, fall back to dkjson for unit tests.
+local json_encode, json_decode
+if C4 and C4.JsonEncode then
+    json_encode = function(t) return C4:JsonEncode(t) end
+    json_decode = function(s) return C4:JsonDecode(s) end
+else
+    local ok, dk = pcall(require, 'dkjson')
+    if ok then
+        json_encode = function(t) return dk.encode(t) end
+        json_decode = function(s)
+            local obj, _, err = dk.decode(s)
+            if err then return nil end
+            return obj
+        end
+    else
+        error('No JSON library available (need dkjson or Control4 C4:JsonEncode)')
+    end
+end
+
+--- Build a POST /json/state payload for a single segment write.
+--- opts: { segment_id, on?, bri?, cct?, transition_ms? }
+--- transition_ms is mapped to WLED's 100ms-unit transition field.
+function M.build_write(opts)
+    local seg = { id = opts.segment_id }
+    if opts.on  ~= nil then seg.on  = opts.on  end
+    if opts.bri ~= nil then seg.bri = opts.bri end
+    if opts.cct ~= nil then seg.cct = opts.cct end
+    local root = { seg = { seg } }
+    if opts.transition_ms ~= nil then
+        root.transition = math.floor(opts.transition_ms / 100)
+    end
+    return json_encode(root)
+end
+
+--- Build a POST /json/state payload to activate a saved preset by ID.
+function M.build_preset(preset_id)
+    return json_encode({ ps = preset_id })
+end
+
+--- Parse /json/state response. Returns nil on parse error.
+function M.parse_state(raw)
+    if raw == nil or raw == '' then return nil end
+    local obj = json_decode(raw)
+    if type(obj) ~= 'table' then return nil end
+    return obj
+end
+
+--- Parse /json/info response. Returns { version, name, seglc } or nil.
+function M.parse_info(raw)
+    if raw == nil or raw == '' then return nil end
+    local obj = json_decode(raw)
+    if type(obj) ~= 'table' or type(obj.leds) ~= 'table' then return nil end
+    return {
+        version = obj.ver,
+        name    = obj.name,
+        seglc   = obj.leds.seglc or {},
+    }
+end
+
+--- Parse /presets.json response. Returns a sorted list of {id, name} for non-empty presets.
+function M.parse_presets(raw)
+    if raw == nil then return nil end
+    local obj = json_decode(raw)
+    if type(obj) ~= 'table' then return nil end
+    local list = {}
+    for id_str, body in pairs(obj) do
+        local id = tonumber(id_str)
+        if id and id > 0 and type(body) == 'table' and body.n and body.n ~= '' then
+            table.insert(list, { id = id, name = body.n })
+        end
+    end
+    table.sort(list, function(a, b) return a.id < b.id end)
+    return list
+end
+
+return M
