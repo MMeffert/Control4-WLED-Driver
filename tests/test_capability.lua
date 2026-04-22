@@ -10,13 +10,7 @@ end
 
 function TestCapability:test_kelvin_to_wled_midpoints()
     lu.assertEquals(cap.kelvin_to_wled(3600), 60)
-    -- NOTE: 4600K is the exact midpoint ((4600-2700)*255/3800 = 127.5).
-    -- The formula specified in docs/design.md section 5 uses round-half-up
-    -- (math.floor(x + 0.5)), which yields 128, not 127 as listed in the
-    -- design's sanity-check table. The plan's implementation matches the
-    -- formula (128); the plan's test originally asserted 127. We follow
-    -- the formula here -- both values satisfy the design's <=10K round-trip
-    -- drift contract (128 -> 4608K = 8K drift; 127 -> 4592K = 8K drift).
+    -- Note: midpoint values follow the canonical formula floor(x + 0.5); see docs/design.md section 5.
     lu.assertEquals(cap.kelvin_to_wled(4600), 128)
     lu.assertEquals(cap.kelvin_to_wled(5500), 188)
 end
@@ -62,6 +56,31 @@ end
 function TestCapability:test_decode_seglc_unknown()
     lu.assertEquals(cap.decode_seglc(0x00), nil)
     lu.assertEquals(cap.decode_seglc(0x01), nil)
+end
+
+function TestCapability:test_decode_seglc_rejects_non_number()
+    lu.assertNil(cap.decode_seglc(nil))
+    lu.assertNil(cap.decode_seglc('4'))
+    lu.assertNil(cap.decode_seglc({}))
+    lu.assertNil(cap.decode_seglc(true))
+end
+
+function TestCapability:test_decode_seglc_rejects_invalid_numbers()
+    lu.assertNil(cap.decode_seglc(-1))
+    lu.assertNil(cap.decode_seglc(0/0))       -- NaN
+    lu.assertNil(cap.decode_seglc(math.huge)) -- +inf
+end
+
+function TestCapability:test_decode_seglc_normalizes_floats()
+    -- 3.99 and 4.0 must agree; floor-normalization handles this
+    lu.assertEquals(cap.decode_seglc(3.99), 'Brightness')
+    lu.assertEquals(cap.decode_seglc(4.0),  'CCT')
+    lu.assertEquals(cap.decode_seglc(4.99), 'CCT')
+end
+
+function TestCapability:test_decode_seglc_ignores_higher_bits()
+    lu.assertEquals(cap.decode_seglc(0xFF), 'CCT')   -- all bits, CCT wins
+    lu.assertEquals(cap.decode_seglc(0xF4), 'CCT')   -- bit 2 set + noise (high bits)
 end
 
 function TestCapability:test_brightness_pct_to_wled()
