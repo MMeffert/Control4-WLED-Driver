@@ -8,6 +8,7 @@ package.path = './tests/lua_modules/?.lua;' .. package.path
 local lu = require('luaunit')
 
 require('test_capability')
+require('test_state')
 -- Additional test files added as they are created
 
 os.exit(lu.LuaUnit.run())
