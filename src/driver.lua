@@ -101,6 +101,58 @@ local function detect_capability_and_advertise(on_complete)
     end)
 end
 
+-- ---------- polling ----------
+local function mark_online_if_was_offline()
+    if offline_fails >= OFFLINE_THRESHOLD then
+        log:warning('reconnected to WLED')
+    end
+    offline_fails = 0
+    set_prop('Connection Status', 'Online')
+end
+
+local function mark_offline_if_threshold_reached()
+    offline_fails = offline_fails + 1
+    if offline_fails == OFFLINE_THRESHOLD then
+        log:error('marking offline after %d consecutive poll failures', offline_fails)
+        set_prop('Connection Status', 'Offline')
+    elseif offline_fails < OFFLINE_THRESHOLD then
+        log:warning('poll failure %d/%d', offline_fails, OFFLINE_THRESHOLD)
+    end
+end
+
+local function poll_once(force_full_sync)
+    http_get('/json/state', function(ok, body)
+        set_prop('Last Poll', os.date('%H:%M:%S') .. (ok and ' OK' or ' failed'))
+        if not ok then
+            mark_offline_if_threshold_reached()
+            return
+        end
+        local wled = wled_api.parse_state(body)
+        if not wled then
+            log:warning('unparseable /json/state response')
+            mark_offline_if_threshold_reached()
+            return
+        end
+        mark_online_if_was_offline()
+        local seg_state = state_lib.extract_segment(wled, segment_id_int())
+        if not seg_state then return end
+        local delta = force_full_sync and seg_state or state_lib.diff(last_state, seg_state)
+        if next(delta) ~= nil then
+            if delta.on  ~= nil then C4:SendToProxy(5001, delta.on and 'ON' or 'OFF', {}) end
+            if delta.bri ~= nil then C4:SendToProxy(5001, 'LIGHT_LEVEL_CHANGED', { LIGHT_LEVEL = capability.wled_bri_to_pct(delta.bri) }) end
+            if delta.cct ~= nil then C4:SendToProxy(5001, 'COLOR_TEMPERATURE_CHANGED', { COLOR_TEMPERATURE = capability.wled_to_kelvin(delta.cct) }) end
+        end
+        last_state = seg_state
+    end)
+end
+
+local function start_poll_loop()
+    if poll_timer then C4:KillTimer(poll_timer) end
+    poll_timer = C4:SetTimer(POLL_INTERVAL_MS, function()
+        poll_once(false)
+    end, true)  -- repeating
+end
+
 -- ---------- event handlers (stubs, fleshed out in later tasks) ----------
 function OnDriverInit()
     log = logger_lib.new({ sink = function(level, msg)
@@ -111,7 +163,8 @@ function OnDriverInit()
     set_prop('Connection Status', 'Initializing')
     detect_capability_and_advertise(function(cap)
         log:warning('capability detected: %s', cap)
-        -- Task 8 starts the poll loop here
+        poll_once(true)           -- immediate first sync
+        start_poll_loop()
     end)
 end
 
