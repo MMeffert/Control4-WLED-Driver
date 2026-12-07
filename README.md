@@ -26,7 +26,7 @@ Control4 direct CCT control for discrete warm-white + cool-white strips.
 - HTTP polling with graceful offline handling
 
 Out of scope for v1: RGB / RGBW control, auto-discovery of WLED devices, effect or animation control, audio-reactive
-features, and cloud licensing. The full list and the planned later versions are in `docs/design.md` (sections 2
+features, and cloud licensing (such as DriverCentral). The full list and the planned later versions are in `docs/design.md` (sections 2
 and 13).
 
 ## How it works
@@ -44,15 +44,16 @@ flowchart LR
     Dir -- "Lightv2 proxy commands" --> Drv["driver.lua (one instance per segment)"]
     Drv -- "POST /json/state on command" --> WLED[WLED controller]
     Drv -- "GET /json/state every 10 s" --> WLED
-    Drv -- "GET /json/info at start / IP change" --> WLED
+    Drv -- "GET /json/info at start, IP or type change" --> WLED
     Drv -- "GET /presets.json at start, every 5 min" --> WLED
     Drv -- "state and property updates" --> Dir
 ```
 
 The driver polls each segment every 10 seconds and re-reads state 1 second after any command. After 3 failed
-polls in a row it marks the light offline; any successful poll or write marks it online again. It detects whether a
-segment is CCT or brightness-only from `/json/info` (the `seglc` field), unless `Segment Type Override` is set, and
-remembers the last detected type across Director restarts.
+polls in a row it sets the `Connection Status` property to `Offline`; any successful poll or write sets it back to
+`Online`. It does not send an offline signal to the light proxy, so Navigator does not show the light as
+offline. It detects whether a segment is CCT or brightness-only from `/json/info` (the `seglc` field), unless
+`Segment Type Override` is set, and remembers the last detected type across Director restarts.
 
 ### Files
 
@@ -129,14 +130,16 @@ Read-only properties the driver fills in: `Driver Version`, `WLED Firmware Versi
 - **Unit tests:** `lua tests/run_tests.lua` (39 tests across capability, state, wled_api and logger). To add a test
   file, create `tests/test_<name>.lua` and add a `require('test_<name>')` line to `tests/run_tests.lua`; files are
   not picked up automatically.
-- **Live device check:** set `WLED_TEST_IP`, then run `tests/test_wled_api_live.sh`. It checks that `/json/info`,
-  `/json/state` and `/presets.json` still contain the fields the driver relies on. Needs `curl` and `python3`.
+- **Live device check:** set `WLED_TEST_IP`, then run `tests/test_wled_api_live.sh`. It is a loose smoke check:
+  it fetches `/json/info`, `/json/state` and `/presets.json` and looks for the key names `ver`, `seglc`, `seg` and
+  `n` anywhere in each response, so it proves the device answers but not that every field is intact. Needs
+  `curl` and `python3`.
 - **Manual Composer smoke test:** the 14-item checklist in `docs/composer-setup.md`. Recommended before a release,
   not enforced.
 
 CI has one GitHub Actions workflow, `.github/workflows/test.yml` ("Unit tests"). It runs on pushes to `main` and on
 every pull request, on Ubuntu with Lua 5.3: installs luaunit and dkjson with luarocks, runs
-`lua5.3 tests/run_tests.lua`, syntax-checks every file in `src/` and `src/lib/` with `luac5.3 -p`, and validates
+`lua5.3 tests/run_tests.lua`, syntax-checks `src/*.lua` and `src/lib/*.lua` with `luac5.3 -p`, and validates
 `src/driver.xml` with `xmllint`. It does not build the `.c4z` or run the live device check.
 
 ## Release
@@ -176,7 +179,7 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
   testing strategy, risks). Its status line still says "Draft"; the code is the final word where they differ.
 - `docs/composer-setup.md`: installing in Composer Pro, configuring an instance, programming a keypad preset,
   the smoke-test checklist and troubleshooting.
-- `docs/plan.md`: the original 21-task implementation plan, kept for history.
+- `docs/plan.md`: the original 20-task implementation plan, kept for history.
 - `CONTRIBUTING.md`: development setup, code style and pull request rules.
 - `CHANGELOG.md`: release notes and known limitations.
 - `tests/lua_modules/README.md`: why luaunit and dkjson are vendored.
