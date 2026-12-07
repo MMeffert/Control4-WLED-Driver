@@ -1,40 +1,183 @@
 # Control4 WLED CCT Driver
 
-A Control4 DriverWorks driver for [WLED](https://kno.wled.ge/) devices with native tunable-white (CCT) support. One driver instance per WLED segment, using the Lightv2 proxy for native color-wheel / brightness controls in Composer Pro and Navigator.
+A free Control4 DriverWorks driver for [WLED](https://kno.wled.ge/) LED controllers with native tunable-white (CCT)
+support. Each driver instance controls one WLED segment and shows up in Control4 as a normal light (the Lightv2
+proxy), so Composer Pro and Navigator get a real brightness slider and color-temperature wheel. It is for Control4
+owners and integrators running discrete warm-white + cool-white PWM LED strips on a WLED controller such as the
+QuinLED-An-Penta-Plus.
 
-**Status:** v1.0.0.
+**Status:** active, v1.0.0 (released 2026-04-22). The driver runs on the Control4 Director, inside a home's
+Control4 system; there is no server or cloud part. The repository is public on GitHub
+(`MMeffert/Control4-WLED-Driver`), and the built driver is attached to the
+[v1.0.0 release](https://github.com/MMeffert/Control4-WLED-Driver/releases/tag/v1.0.0) as `wled_cct.c4z`.
 
 ## Why this driver
 
-Commercial WLED drivers for Control4 (Chowmain, Aircoookie WLED Project, Innovo) either cost money, require dealer relationships, or only expose WLED presets as discrete scenes without a native CCT slider. This driver gives Control4 direct CCT control for discrete warm-white + cool-white PWM LED strips driven by controllers like the QuinLED-An-Penta-Plus.
+Commercial WLED drivers for Control4 (Chowmain, Aircoookie WLED Project, Innovo) either cost money, require dealer
+relationships, or only expose WLED presets as discrete scenes without a native CCT slider. This driver gives
+Control4 direct CCT control for discrete warm-white + cool-white strips.
 
 ## Scope (v1)
 
-- Tunable white (CCT) segments: color temperature slider 2700K-6500K + brightness
-- Brightness-only segments (single-channel white): brightness slider only
+- Tunable-white (CCT) segments: color temperature 2700K-6500K plus brightness
+- Brightness-only segments (single-channel white): brightness only
 - Activate any saved WLED preset from Control4 programming (dynamic dropdown)
 - HTTP polling with graceful offline handling
 
-## Out of scope (v1)
+Out of scope for v1: RGB / RGBW control, auto-discovery of WLED devices, effect or animation control, audio-reactive
+features, and cloud licensing. The full list and the planned later versions are in `docs/design.md` (sections 2
+and 13).
 
-- RGB / RGBW control
-- Multi-device auto-discovery
-- Effect / animation control from C4
-- Audio-reactive features
-- DriverCentral cloud licensing
+## How it works
 
-## Docs
+- **Language:** Lua. The code must stay compatible with Lua 5.1, the Control4 Director runtime. Tests run on any
+  newer Lua (CI uses 5.3).
+- **Driver format:** a `.c4z` archive (a zip of the driver files) built by Snap One's
+  [drivers-driverpackager](https://github.com/snap-one/drivers-driverpackager), which needs Python 3 and `lxml`.
+- **Device protocol:** HTTP to WLED's JSON API only (no MQTT, WebSocket or UDP). Developed against WLED 0.15.4,
+  targets 0.14.3 and later.
 
-- [Design spec](docs/design.md) -- architecture, components, data flow, testing
+```mermaid
+flowchart LR
+    Nav[Navigator / keypads] --> Dir[Control4 Director]
+    Dir -- "Lightv2 proxy commands" --> Drv["driver.lua (one instance per segment)"]
+    Drv -- "POST /json/state on command" --> WLED[WLED controller]
+    Drv -- "GET /json/state every 10 s" --> WLED
+    Drv -- "GET /json/info at start / IP change" --> WLED
+    Drv -- "GET /presets.json at start, every 5 min" --> WLED
+    Drv -- "state and property updates" --> Dir
+```
 
-## Local development
+The driver polls each segment every 10 seconds and re-reads state 1 second after any command. After 3 failed
+polls in a row it marks the light offline; any successful poll or write marks it online again. It detects whether a
+segment is CCT or brightness-only from `/json/info` (the `seglc` field), unless `Segment Type Override` is set, and
+remembers the last detected type across Director restarts.
 
-1. Copy `.env.example` to `.env.local` (gitignored) and set `WLED_TEST_IP` to a reachable WLED device.
-2. `scripts/build.sh` -- produces `build/wled_cct.c4z` via the official `drivers-driverpackager`.
-3. `lua tests/run_tests.lua` -- runs unit tests.
+### Files
 
-See `docs/dev-notes.md` for ongoing development notes.
+| Path | What it is |
+|------|------------|
+| `src/driver.lua` | Driver entry point: Director lifecycle callbacks, HTTP calls, poll loop, proxy commands, custom actions |
+| `src/driver.xml` | Driver manifest: name, version, Lightv2 proxy (binding 5001), Composer properties and commands |
+| `src/lib/capability.lua` | Kelvin <-> WLED `cct` math, brightness math, `seglc` decoding (no I/O) |
+| `src/lib/state.lua` | Extracts a segment's state from WLED JSON and diffs it against the last known state (no I/O) |
+| `src/lib/wled_api.lua` | Builds WLED JSON payloads and parses responses (no I/O) |
+| `src/lib/logger.lua` | Small leveled logger; debug messages only when `Debug Logging` is On |
+| `src/wled_cct.c4zproj` | Packaging manifest: which files go into the `.c4z` |
+| `src/www/driver_documentation.rtf` | Documentation shown in Composer's driver documentation pane |
+| `src/icons/` | Driver icons |
+| `scripts/build.sh` | Builds `build/wled_cct.c4z` |
+| `tests/run_tests.lua` | Runs the unit tests (`tests/test_*.lua`) with luaunit |
+| `tests/test_wled_api_live.sh` | Live check against a real WLED device |
+| `tests/fixtures/` | Sample WLED `info`, `state` and `presets` JSON used by the unit tests |
+| `tests/lua_modules/` | Vendored copies of luaunit and dkjson so tests run without installing anything |
+| `docs/` | Design spec, implementation plan, Composer setup guide (see "Where to read more") |
+
+## Setup
+
+Prerequisites:
+
+- Lua (any 5.x; 5.3 or newer is what has been used). On macOS: `brew install lua luarocks`. luaunit and dkjson are
+  vendored in `tests/lua_modules/`, so `luarocks install` is optional locally.
+- To build the `.c4z`: Python 3, and the packager cloned to the exact path `scripts/build.sh` expects:
+
+  ```
+  git clone https://github.com/snap-one/drivers-driverpackager ~/tools/drivers-driverpackager
+  python3 -m venv .venv && .venv/bin/pip install lxml
+  ```
+
+  `scripts/build.sh` uses `.venv/bin/python3` if it exists, otherwise the system `python3`.
+- To try the driver for real: Composer Pro, a Control4 system, and a WLED controller on the same network.
+
+Run locally (from the repo root):
+
+```
+lua tests/run_tests.lua        # unit tests, no device needed
+scripts/build.sh               # writes build/wled_cct.c4z
+```
+
+Then install `build/wled_cct.c4z` in Composer Pro per `docs/composer-setup.md`.
+
+## Config and secrets
+
+There are no secrets. Nothing in this repo needs a password, token or API key; the WLED JSON API is unauthenticated
+on the local network.
+
+Developer settings:
+
+| Setting | Where it comes from | Used by |
+|---------|---------------------|---------|
+| `WLED_TEST_IP` | `.env.local` at the repo root (copy `.env.example`; gitignored), or the environment | `tests/test_wled_api_live.sh`; the test skips if it is unset |
+| Packager location | Fixed at `~/tools/drivers-driverpackager` in `scripts/build.sh` | `scripts/build.sh` |
+
+Driver settings, set per instance in Composer Pro (defined in `src/driver.xml`):
+
+| Property | Meaning |
+|----------|---------|
+| `Controller IP Address` | IP or hostname of the WLED controller |
+| `Segment` | WLED segment number; dropdown filled from the device |
+| `Segment Type Override` | `Auto` (detect), `CCT` or `Brightness` |
+| `Debug Logging` | `Off` (warnings and errors only) or `On` |
+
+Read-only properties the driver fills in: `Driver Version`, `WLED Firmware Version`, `Detected Capability`,
+`Preset Count`, `Last Poll`, `Connection Status`. Commands: `Refresh Segments` and `Activate Preset` (with a
+`PresetID` dropdown).
+
+## Tests and CI
+
+- **Unit tests:** `lua tests/run_tests.lua` (39 tests across capability, state, wled_api and logger). To add a test
+  file, create `tests/test_<name>.lua` and add a `require('test_<name>')` line to `tests/run_tests.lua`; files are
+  not picked up automatically.
+- **Live device check:** set `WLED_TEST_IP`, then run `tests/test_wled_api_live.sh`. It checks that `/json/info`,
+  `/json/state` and `/presets.json` still contain the fields the driver relies on. Needs `curl` and `python3`.
+- **Manual Composer smoke test:** the 14-item checklist in `docs/composer-setup.md`. Recommended before a release,
+  not enforced.
+
+CI has one GitHub Actions workflow, `.github/workflows/test.yml` ("Unit tests"). It runs on pushes to `main` and on
+every pull request, on Ubuntu with Lua 5.3: installs luaunit and dkjson with luarocks, runs
+`lua5.3 tests/run_tests.lua`, syntax-checks every file in `src/` and `src/lib/` with `luac5.3 -p`, and validates
+`src/driver.xml` with `xmllint`. It does not build the `.c4z` or run the live device check.
+
+## Release
+
+There is no deploy; users install the `.c4z` themselves. A release is: bump `<version>` in `src/driver.xml`, add a
+`CHANGELOG.md` entry, build with `scripts/build.sh`, smoke-test in Composer Pro, tag `vX.Y.Z`, and attach
+`build/wled_cct.c4z` to a GitHub release (as was done for `v1.0.0`). There is no DEPLOY.md.
+
+## Gotchas and history
+
+- **2026-04-22:** designed, built and released as v1.0.0 in one day. It started as a sandbox project and was
+  moved to its own repository when it reached 1.0.0 ("graduated"; plan in `docs/design.md` section 12).
+- **2026-04-22:** the first CI run failed because luarocks could not build without the Lua headers; the workflow now
+  installs `liblua5.3-dev`.
+- Lua 5.1 compatibility is required on the Director, but CI only checks syntax with Lua 5.3, so 5.3-only features
+  (such as integer division `//` or bitwise operators) would pass CI and break on a real controller.
+- No module in `src/lib/` may do I/O; HTTP stays in `src/driver.lua`. That is what lets the unit tests run outside
+  Control4.
+- `wled_api.lua` uses the Director's built-in `C4:JsonEncode`/`C4:JsonDecode` when present and falls back to
+  dkjson only in tests.
+- The `Driver Version` property defaults to `0.1.0` in `src/driver.xml` and `driver.lua` does not update it, so
+  Composer shows 0.1.0 even on 1.0.0. The real version is the `<version>` tag in `src/driver.xml`.
+- The Lightv2 proxy binding id `5001` appears in the proxy and connection sections of `src/driver.xml` and is
+  hard-coded in the `C4:SendToProxy` calls in `src/driver.lua`. Change all of them together. (A comment in
+  `driver.xml` mentions a `LIGHT_PROXY_BINDING` constant; it does not exist.)
+- When `/json/info` is unreachable at start-up, the driver uses the last detected type (shown as
+  "(last-known)"), or assumes CCT ("CCT (default)") on a first install. Set `Segment Type Override` if that guess
+  is wrong.
+- Updating the driver in Composer means removing and re-adding it; instance settings (IP, segment) are not kept.
+- The previous README pointed to `docs/dev-notes.md`; that file never existed.
+
+## Where to read more
+
+- `docs/design.md`: the design spec (architecture, properties, Kelvin mapping, polling and offline behavior,
+  testing strategy, risks). Its status line still says "Draft"; the code is the final word where they differ.
+- `docs/composer-setup.md`: installing in Composer Pro, configuring an instance, programming a keypad preset,
+  the smoke-test checklist and troubleshooting.
+- `docs/plan.md`: the original 21-task implementation plan, kept for history.
+- `CONTRIBUTING.md`: development setup, code style and pull request rules.
+- `CHANGELOG.md`: release notes and known limitations.
+- `tests/lua_modules/README.md`: why luaunit and dkjson are vendored.
 
 ## License
 
-MIT -- see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
