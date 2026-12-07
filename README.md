@@ -2,7 +2,7 @@
 
 A free Control4 DriverWorks driver for [WLED](https://kno.wled.ge/) LED controllers with native tunable-white (CCT)
 support. Each driver instance controls one WLED segment and shows up in Control4 as a normal light (the Lightv2
-proxy), so Composer Pro and Navigator get a real brightness slider and color-temperature wheel. It is for Control4
+proxy), so it can be switched, dimmed and set to a color temperature like other Control4 lights. It is for Control4
 owners and integrators running discrete warm-white + cool-white PWM LED strips on a WLED controller such as the
 QuinLED-An-Penta-Plus.
 
@@ -25,6 +25,9 @@ Control4 direct CCT control for discrete warm-white + cool-white strips.
 - Activate any saved WLED preset from Control4 programming (dynamic dropdown)
 - HTTP polling with graceful offline handling
 
+Two of these do not fully work as written in the code today; see "Gotchas and history" (preset activation and the
+brightness-only UI).
+
 Out of scope for v1: RGB / RGBW control, auto-discovery of WLED devices, effect or animation control, audio-reactive
 features, and cloud licensing (such as DriverCentral). The full list and the planned later versions are in `docs/design.md` (sections 2
 and 13).
@@ -44,7 +47,7 @@ flowchart LR
     Dir -- "Lightv2 proxy commands" --> Drv["driver.lua (one instance per segment)"]
     Drv -- "POST /json/state on command" --> WLED[WLED controller]
     Drv -- "GET /json/state every 10 s" --> WLED
-    Drv -- "GET /json/info at start, IP or type change" --> WLED
+    Drv -- "GET /json/info at start, IP change, override set to Auto" --> WLED
     Drv -- "GET /presets.json at start, every 5 min" --> WLED
     Drv -- "state and property updates" --> Dir
 ```
@@ -53,7 +56,7 @@ The driver polls each segment every 10 seconds and re-reads state 1 second after
 polls in a row it sets the `Connection Status` property to `Offline`; any successful poll or write sets it back to
 `Online`. It does not send an offline signal to the light proxy, so Navigator does not show the light as
 offline. It detects whether a segment is CCT or brightness-only from `/json/info` (the `seglc` field), unless
-`Segment Type Override` is set, and remembers the last detected type across Director restarts.
+`Segment Type Override` is set, and remembers the last detected (or overridden) type across Director restarts.
 
 ### Files
 
@@ -131,8 +134,8 @@ Read-only properties the driver fills in: `Driver Version`, `WLED Firmware Versi
   file, create `tests/test_<name>.lua` and add a `require('test_<name>')` line to `tests/run_tests.lua`; files are
   not picked up automatically.
 - **Live device check:** set `WLED_TEST_IP`, then run `tests/test_wled_api_live.sh`. It is a loose smoke check:
-  it fetches `/json/info`, `/json/state` and `/presets.json` and looks for the key names `ver`, `seglc`, `seg` and
-  `n` anywhere in each response, so it proves the device answers but not that every field is intact. Needs
+  it fetches `/json/info`, `/json/state` and `/presets.json` and looks for the strings `ver`, `seglc`, `seg` and
+  `n` anywhere in each response (values included), so it proves the device answers but not that every field is intact. Needs
   `curl` and `python3`.
 - **Manual Composer smoke test:** the 14-item checklist in `docs/composer-setup.md`. Recommended before a release,
   not enforced.
@@ -170,6 +173,14 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
 - When `/json/info` is unreachable at start-up, the driver uses the last detected type (shown as
   "(last-known)"), or assumes CCT ("CCT (default)") on a first install. Set `Segment Type Override` if that guess
   is wrong.
+- **Known bug, likely (found 2026-12-06 reading the code, not tested on hardware):** the `Activate Preset`
+  dropdown lists presets as `<id>: <name>`, but `ExecuteCommand` in `src/driver.lua` reads the value with
+  `tonumber(...)`, which returns nothing for a label like `3: Evening`. If Control4 passes the label, the command
+  only logs "invalid PresetID" and no preset fires. The `Segment` property handles the same format correctly by
+  taking the leading digits. `docs/composer-setup.md` says the driver stores only the ID; the code does not do that.
+- **Known gap (found 2026-12-06 reading the code):** the detected type (CCT or brightness-only) is never sent to
+  the light proxy, and `src/driver.xml` declares no light capabilities. The type only makes the driver ignore color
+  temperature commands, so Navigator may show the same controls for both kinds of segment.
 - Updating the driver in Composer means removing and re-adding it; instance settings (IP, segment) are not kept.
 - The previous README pointed to `docs/dev-notes.md`; that file never existed.
 
