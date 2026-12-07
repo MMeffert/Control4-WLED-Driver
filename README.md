@@ -6,10 +6,11 @@ proxy), so Composer Pro and Navigator get a real brightness slider and color-tem
 owners and integrators running discrete warm-white + cool-white PWM LED strips on a WLED controller such as the
 QuinLED-An-Penta-Plus.
 
-**Status:** active, v1.0.0 (released 2026-04-22). The driver runs on the Control4 Director, inside a home's
-Control4 system; there is no server or cloud part. The repository is public on GitHub
-(`MMeffert/Control4-WLED-Driver`), and the built driver is attached to the
-[v1.0.0 release](https://github.com/MMeffert/Control4-WLED-Driver/releases/tag/v1.0.0) as `wled_cct.c4z`.
+**Status:** finished at v1.0.0 (released 2026-04-22); no active development. The public GitHub repository
+(`MMeffert/Control4-WLED-Driver`) is archived, so it is read-only: pushes, issues and pull requests are refused until
+it is unarchived. The built driver is attached to the
+[v1.0.0 release](https://github.com/MMeffert/Control4-WLED-Driver/releases/tag/v1.0.0) as `wled_cct.c4z`. The
+driver runs on the Control4 Director, inside a home's Control4 system; there is no server or cloud part.
 
 ## Why this driver
 
@@ -56,7 +57,7 @@ remembers the last detected type across Director restarts.
 ### Files
 
 | Path | What it is |
-|------|------------|
+| --- | --- |
 | `src/driver.lua` | Driver entry point: Director lifecycle callbacks, HTTP calls, poll loop, proxy commands, custom actions |
 | `src/driver.xml` | Driver manifest: name, version, Lightv2 proxy (binding 5001), Composer properties and commands |
 | `src/lib/capability.lua` | Kelvin <-> WLED `cct` math, brightness math, `seglc` decoding (no I/O) |
@@ -81,7 +82,7 @@ Prerequisites:
   vendored in `tests/lua_modules/`, so `luarocks install` is optional locally.
 - To build the `.c4z`: Python 3, and the packager cloned to the exact path `scripts/build.sh` expects:
 
-  ```
+  ```sh
   git clone https://github.com/snap-one/drivers-driverpackager ~/tools/drivers-driverpackager
   python3 -m venv .venv && .venv/bin/pip install lxml
   ```
@@ -91,7 +92,7 @@ Prerequisites:
 
 Run locally (from the repo root):
 
-```
+```sh
 lua tests/run_tests.lua        # unit tests, no device needed
 scripts/build.sh               # writes build/wled_cct.c4z
 ```
@@ -106,14 +107,14 @@ on the local network.
 Developer settings:
 
 | Setting | Where it comes from | Used by |
-|---------|---------------------|---------|
+| --- | --- | --- |
 | `WLED_TEST_IP` | `.env.local` at the repo root (copy `.env.example`; gitignored), or the environment | `tests/test_wled_api_live.sh`; the test skips if it is unset |
 | Packager location | Fixed at `~/tools/drivers-driverpackager` in `scripts/build.sh` | `scripts/build.sh` |
 
 Driver settings, set per instance in Composer Pro (defined in `src/driver.xml`):
 
 | Property | Meaning |
-|----------|---------|
+| --- | --- |
 | `Controller IP Address` | IP or hostname of the WLED controller |
 | `Segment` | WLED segment number; dropdown filled from the device |
 | `Segment Type Override` | `Auto` (detect), `CCT` or `Brightness` |
@@ -150,6 +151,8 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
   moved to its own repository when it reached 1.0.0 ("graduated"; plan in `docs/design.md` section 12).
 - **2026-04-22:** the first CI run failed because luarocks could not build without the Lua headers; the workflow now
   installs `liblua5.3-dev`.
+- **By 2026-05-04:** the GitHub repository was archived (GitHub's last change to it is dated 2026-05-04; the last
+  push was 2026-04-22). A new release or any push needs it unarchived first.
 - Lua 5.1 compatibility is required on the Director, but CI only checks syntax with Lua 5.3, so 5.3-only features
   (such as integer division `//` or bitwise operators) would pass CI and break on a real controller.
 - No module in `src/lib/` may do I/O; HTTP stays in `src/driver.lua`. That is what lets the unit tests run outside
