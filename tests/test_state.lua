@@ -47,7 +47,7 @@ function TestState:test_extract_segment_from_wled_state()
     }
     local s = state.extract_segment(wled, 0)
     lu.assertEquals(s.on, true)
-    lu.assertEquals(s.bri, 200)
+    lu.assertEquals(s.bri, 255)
     lu.assertEquals(s.cct, 50)
 end
 
@@ -56,10 +56,11 @@ function TestState:test_extract_segment_missing_returns_nil()
     lu.assertNil(state.extract_segment(wled, 99))
 end
 
-function TestState:test_effective_brightness_respects_segment()
-    local wled = {on=true, bri=200, seg={{id=0, on=true, bri=128, cct=50}}}
+function TestState:test_brightness_is_segment_value_not_scaled_by_master()
+    -- The driver writes seg.bri, so it must read seg.bri back (master 128 must not halve it).
+    local wled = {on=true, bri=128, seg={{id=0, on=true, bri=200, cct=50}}}
     local s = state.extract_segment(wled, 0)
-    lu.assertEquals(s.bri, 100)
+    lu.assertEquals(s.bri, 200)
 end
 
 function TestState:test_off_master_overrides_segment_on()

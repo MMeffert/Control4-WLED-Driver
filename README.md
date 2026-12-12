@@ -131,7 +131,7 @@ Read-only properties the driver fills in: `Driver Version`, `WLED Firmware Versi
 
 ## Tests and CI
 
-- **Unit tests:** `lua tests/run_tests.lua` (55 tests across capability, state, wled_api, logger, and `test_driver.lua`, which loads
+- **Unit tests:** `lua tests/run_tests.lua` (59 tests across capability, state, wled_api, logger, and `test_driver.lua`, which loads
   `src/driver.lua` against a fake Control4 runtime). To add a test
   file, create `tests/test_<name>.lua` and add a `require('test_<name>')` line to `tests/run_tests.lua`; files are
   not picked up automatically.
@@ -175,9 +175,15 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
 - When `/json/info` is unreachable at start-up, the driver uses the last detected type (shown as
   "(last-known)"), or assumes CCT ("CCT (default)") on a first install. Set `Segment Type Override` if that guess
   is wrong.
-- The `Activate Preset` dropdown lists presets as `<id>: <name>` and Control4 passes that label back, so the
-  driver takes the leading digits (`wled_api.parse_preset_id`). Up to 2026-12-12 it used `tonumber` on the whole
-  label, so presets chosen in programming most likely never fired.
+- The `Activate Preset` dropdown is a `DYNAMIC_LIST` parameter: Director asks `GetCommandParamList` for it, the
+  driver answers with `<id>: <name>` labels, and Control4 passes the chosen label back, so the driver takes the
+  leading digits (`wled_api.parse_preset_id`). The `Segment` dropdown is a `DYNAMIC_LIST` property filled with
+  `C4:UpdatePropertyList`, keeping the chosen segment. Up to 2026-12-12 the driver called `UpdateCommandList` and
+  `UpdateProperty_List`, which are not in Control4's API, read the label with `tonumber`, and reset `Segment` to
+  segment 0 on every start, so presets chosen in programming most likely never fired.
+- Proxy notifications and `UpdatePropertyList` are not allowed in `OnDriverInit`, so start-up work runs in
+  `OnDriverLateInit`.
+- Brightness is the segment's own `bri`, the value the driver writes; WLED's master brightness is not folded in.
 - Up to 2026-12-12 the driver declared no light capabilities and used command and notification names the Light v2
   proxy does not have (`SET_COLOR_TEMPERATURE`, `COLOR_TEMPERATURE_CHANGED`, `LIGHT_LEVEL_CHANGED`), so CCT and
   brightness-only segments showed the same controls and state did not reach Navigator. The names now follow

@@ -26,19 +26,17 @@ end
 
 --- Extract a segment's effective state from a full WLED /json/state response.
 --- Returns nil if segment id is not present or wled_state lacks a seg list.
---- Effective brightness = round(seg.bri * master.bri / 255), clamped 0-255.
+--- Brightness = the segment's own bri (0-255), the same value the driver writes, so Control4's
+--- slider reads back what it set. WLED's master brightness is not folded in.
 --- Effective on = master.on AND seg.on (both default to true if absent).
 function M.extract_segment(wled_state, segment_id)
     if not wled_state or not wled_state.seg then return nil end
     for _, seg in ipairs(wled_state.seg) do
         if seg.id == segment_id then
-            local master_bri = wled_state.bri or 255
-            local seg_bri = seg.bri or 255
-            local effective_bri = iround(seg_bri * master_bri / 255)
-            effective_bri = clamp(effective_bri, 0, 255)
+            local seg_bri = clamp(iround(seg.bri or 255), 0, 255)
             return {
                 on  = (wled_state.on ~= false) and (seg.on ~= false),
-                bri = effective_bri,
+                bri = seg_bri,
                 cct = seg.cct or 127,
             }
         end

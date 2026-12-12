@@ -19,6 +19,7 @@ local PRESET_REFRESH_MS = 5 * 60 * 1000
 local POST_WRITE_DELAY_MS = 1000
 local LIGHT_PROXY = 5001
 local current_cap = 'CCT'
+local preset_labels = {}   -- "<id>: <name>" entries for the Activate Preset dropdown
 
 -- ---------- property convenience ----------
 local function prop(name)      return Properties[name] end
@@ -194,6 +195,11 @@ function OnDriverInit()
     log:set_debug(is_debug())
     log:warning('WLED CCT Driver initializing, segment=%d', segment_id_int())
     set_prop('Connection Status', 'Initializing')
+end
+
+-- Proxy notifications and UpdatePropertyList must wait until Director has wired the
+-- driver up, so start-up work happens here rather than in OnDriverInit.
+function OnDriverLateInit()
     detect_capability_and_advertise(function(cap)
         log:warning('capability detected: %s', cap)
         poll_once(true)
@@ -209,16 +215,20 @@ function OnPropertyChanged(property_name)
     if property_name == 'Debug Logging' then
         if log then log:set_debug(is_debug()) end
     elseif property_name == 'Controller IP Address' then
-        -- IP changed: re-detect capability and (Task 11) refresh dropdowns
+        -- IP changed: re-detect capability and refresh both dropdowns
         if log then log:warning('IP changed to %s; re-initializing', ip()) end
-        detect_capability_and_advertise(function() poll_once(true) end)
+        detect_capability_and_advertise(function()
+            poll_once(true)
+            populate_segment_list()
+            populate_preset_list()
+        end)
     elseif property_name == 'Segment Type Override' then
         detect_capability_and_advertise(function() poll_once(true) end)
+    elseif property_name == 'Segment' then
+        -- Another segment may be the other light type; forget the old segment's state.
+        last_state = nil
+        detect_capability_and_advertise(function() poll_once(true) end)
     end
-end
-
-function OnDriverLateInit()
-    -- Task 8 starts polling here (after Director has finished wiring up)
 end
 
 function OnDriverDestroyed()
@@ -356,29 +366,44 @@ function populate_segment_list()
                 list = {}
                 for _, s in ipairs(parsed.seg) do
                     local name = (s.n and s.n ~= '') and s.n or '(unnamed)'
-                    table.insert(list, string.format('%d: %s', s.id, name))
+                    -- UpdatePropertyList takes a comma-separated list
+                    table.insert(list, string.format('%d: %s', s.id, (name:gsub(',', ' '))))
                 end
             end
         end
-        C4:UpdateProperty('Segment', list[1] or '0')
-        if C4.UpdateProperty_List then C4:UpdateProperty_List('Segment', list) end
+        -- Keep the segment this instance is set to; only the list and its label change.
+        local current_id = segment_id_int()
+        local selected
+        for _, label in ipairs(list) do
+            if tonumber(label:match('^(%d+)')) == current_id then selected = label ; break end
+        end
+        if not selected then
+            selected = tostring(current_id)
+            table.insert(list, 1, selected)
+        end
+        C4:UpdatePropertyList('Segment', table.concat(list, ','), selected)
     end)
 end
 
 function populate_preset_list()
     http_get('/presets.json', function(ok, body)
-        local names = {}
-        if ok then
-            local presets = wled_api.parse_presets(body)
-            if presets then
-                for _, p in ipairs(presets) do
-                    table.insert(names, string.format('%d: %s', p.id, p.name))
-                end
-                set_prop('Preset Count', tostring(#presets))
-            end
+        if not ok then return end  -- keep the last list
+        local presets = wled_api.parse_presets(body)
+        if not presets then return end
+        local labels = {}
+        for _, p in ipairs(presets) do
+            table.insert(labels, string.format('%d: %s', p.id, p.name))
         end
-        if C4.UpdateCommandList then C4:UpdateCommandList('Activate Preset', 'PresetID', names) end
+        preset_labels = labels
+        set_prop('Preset Count', tostring(#presets))
     end)
 end
 
--- Subsequent tasks add: poll_once, start_poll_loop, ReceivedFromProxy, ExecuteCommand, populate_segment_list, populate_preset_list.
+-- Director calls this when Composer opens a DYNAMIC_LIST command parameter.
+function GetCommandParamList(command, param)
+    if command == 'Activate Preset' and param == 'PresetID' then
+        return preset_labels
+    end
+    return {}
+end
+

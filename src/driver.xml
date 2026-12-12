@@ -92,16 +92,13 @@
                 <readonly>false</readonly>
             </property>
 
-            <!-- WLED segment selector. Populated dynamically via SetPropertyAttribs
-                 after a successful poll (see Task 10). Default 0 = first segment. -->
+            <!-- WLED segment selector. Filled by C4:UpdatePropertyList from /json/state
+                 in OnDriverLateInit and by Refresh Segments; keeps the chosen segment. -->
             <property>
                 <name>Segment</name>
-                <type>LIST</type>
+                <type>DYNAMIC_LIST</type>
                 <default>0</default>
                 <readonly>false</readonly>
-                <items>
-                    <item>0</item>
-                </items>
             </property>
 
             <!-- Override automatic capability detection (seglc).
@@ -183,15 +180,15 @@
                 <description>Query WLED for current segment list and update the Segment dropdown.</description>
             </command>
 
-            <!-- Activate a saved WLED preset; PresetID dropdown populated dynamically -->
+            <!-- Activate a saved WLED preset; the PresetID dropdown comes from
+                 GetCommandParamList in driver.lua ("<id>: <name>" labels). -->
             <command>
                 <name>Activate Preset</name>
-                <description>Activate a saved WLED preset.</description>
+                <description>Activate WLED preset PARAM1 on NAME</description>
                 <params>
                     <param>
                         <name>PresetID</name>
-                        <type>LIST</type>
-                        <default />
+                        <type>DYNAMIC_LIST</type>
                     </param>
                 </params>
             </command>

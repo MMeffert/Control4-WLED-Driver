@@ -11,15 +11,17 @@ end
 
 -- Fake runtime: every call is recorded; HTTP answers come from `responses` by path.
 local function load_driver(props, responses)
-    local rec = { posts = {}, proxy = {}, props = {} }
+    local rec = { posts = {}, proxy = {}, props = {}, prop_lists = {} }
     Properties = props
     PersistGetValue = function() return nil end
     PersistSetValue = function() end
     C4 = {
         DebugLog = function() end,
         UpdateProperty = function(_, name, v) rec.props[name] = v; Properties[name] = v end,
-        UpdateProperty_List = function() end,
-        UpdateCommandList = function(_, cmd, param, list) rec.preset_list = list end,
+        UpdatePropertyList = function(_, name, list, value)
+            rec.prop_lists[name] = list
+            Properties[name] = value
+        end,
         SetTimer = function() return {} end,
         KillTimer = function() end,
         SendToProxy = function(_, binding, cmd, params, kind)
@@ -71,7 +73,10 @@ end
 function TestDriver:test_activate_preset_with_dropdown_label_fires_preset()
     local rec = load_driver(base_props('0'), responses())
     OnDriverInit()
-    lu.assertEquals(rec.preset_list[1], '1: Warm')
+    OnDriverLateInit()
+    local list = GetCommandParamList('Activate Preset', 'PresetID')
+    lu.assertEquals(list[1], '1: Warm')
+    lu.assertEquals(list[3], '3: Workout')
     rec.posts = {}
     ExecuteCommand('Activate Preset', { PresetID = '3: Workout' })
     lu.assertEquals(#rec.posts, 1)
@@ -81,6 +86,7 @@ end
 function TestDriver:test_cct_segment_advertises_color_temperature()
     local rec = load_driver(base_props('0'), responses())  -- seglc 6 = CCT
     OnDriverInit()
+    OnDriverLateInit()
     local caps = proxy_msgs(rec, 'DYNAMIC_CAPABILITIES_CHANGED')
     lu.assertEquals(#caps, 1)
     lu.assertEquals(caps[1].binding, 5001)
@@ -97,6 +103,7 @@ end
 function TestDriver:test_brightness_segment_hides_color_temperature()
     local rec = load_driver(base_props('2: Task'), responses())  -- seglc 2 = brightness only
     OnDriverInit()
+    OnDriverLateInit()
     local caps = proxy_msgs(rec, 'DYNAMIC_CAPABILITIES_CHANGED')
     lu.assertEquals(#caps, 1)
     lu.assertFalse(caps[1].params.supports_color_correlated_temperature)
@@ -111,6 +118,7 @@ function TestDriver:test_override_switches_controls()
     local props = base_props('0')
     local rec = load_driver(props, responses())
     OnDriverInit()
+    OnDriverLateInit()
     rec.proxy = {}
     Properties['Segment Type Override'] = 'Brightness'
     OnPropertyChanged('Segment Type Override')
@@ -122,15 +130,17 @@ end
 function TestDriver:test_initial_brightness_report()
     local rec = load_driver(base_props('0'), responses())
     OnDriverInit()
+    OnDriverLateInit()
     local lvl = proxy_msgs(rec, 'LIGHT_BRIGHTNESS_CHANGED')
     lu.assertEquals(#lvl, 1)
-    -- seg bri 255 * master 200 / 255 = 200 -> 78 %
-    lu.assertEquals(lvl[1].params.LIGHT_BRIGHTNESS_CURRENT, 78)
+    -- The segment's own bri (255) is reported, not scaled by WLED's master (200).
+    lu.assertEquals(lvl[1].params.LIGHT_BRIGHTNESS_CURRENT, 100)
 end
 
 function TestDriver:test_off_segment_reports_zero()
     local rec = load_driver(base_props('1'), responses())  -- segment 1 is off
     OnDriverInit()
+    OnDriverLateInit()
     local lvl = proxy_msgs(rec, 'LIGHT_BRIGHTNESS_CHANGED')
     lu.assertEquals(lvl[1].params.LIGHT_BRIGHTNESS_CURRENT, 0)
 end
@@ -138,6 +148,7 @@ end
 function TestDriver:test_set_color_target_writes_cct()
     local rec = load_driver(base_props('0'), responses())
     OnDriverInit()
+    OnDriverLateInit()
     rec.posts = {}
     local cap = require('capability')
     local x, y = cap.kelvin_to_xy(6500)
@@ -155,6 +166,7 @@ end
 function TestDriver:test_set_brightness_target_writes_level()
     local rec = load_driver(base_props('0'), responses())
     OnDriverInit()
+    OnDriverLateInit()
     rec.posts = {}
     ReceivedFromProxy(5001, 'SET_BRIGHTNESS_TARGET', { LIGHT_BRIGHTNESS_TARGET = '50', RATE = '1000' })
     lu.assertStrContains(rec.posts[1], '"bri":128')
@@ -163,4 +175,45 @@ function TestDriver:test_set_brightness_target_writes_level()
     rec.posts = {}
     ReceivedFromProxy(5001, 'SET_BRIGHTNESS_TARGET', { LIGHT_BRIGHTNESS_TARGET = '0' })
     lu.assertStrContains(rec.posts[1], '"on":false')
+end
+
+function TestDriver:test_nothing_sent_to_proxy_before_late_init()
+    local rec = load_driver(base_props('0'), responses())
+    OnDriverInit()
+    lu.assertEquals(#rec.proxy, 0)
+end
+
+function TestDriver:test_segment_kept_across_restart()
+    local rec = load_driver(base_props('2'), responses())
+    OnDriverInit()
+    OnDriverLateInit()
+    lu.assertEquals(Properties['Segment'], '2: (unnamed)')
+    lu.assertEquals(rec.prop_lists['Segment'], '0: (unnamed),1: (unnamed),2: (unnamed)')
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'SET_BRIGHTNESS_TARGET', { LIGHT_BRIGHTNESS_TARGET = '40' })
+    lu.assertStrContains(rec.posts[1], '"id":2')
+end
+
+function TestDriver:test_segment_change_updates_controls()
+    local rec = load_driver(base_props('0'), responses())  -- segment 0 is CCT
+    OnDriverInit()
+    OnDriverLateInit()
+    rec.proxy = {}
+    Properties['Segment'] = '2: (unnamed)'                -- segment 2 is brightness only
+    OnPropertyChanged('Segment')
+    local caps = proxy_msgs(rec, 'DYNAMIC_CAPABILITIES_CHANGED')
+    lu.assertEquals(#caps, 1)
+    lu.assertFalse(caps[1].params.supports_color_correlated_temperature)
+    lu.assertEquals(#proxy_msgs(rec, 'LIGHT_BRIGHTNESS_CHANGED'), 1)  -- full re-sync for the new segment
+end
+
+function TestDriver:test_preset_list_kept_when_refresh_fails()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    r['/presets.json'] = nil
+    populate_preset_list()
+    lu.assertEquals(#GetCommandParamList('Activate Preset', 'PresetID'), 3)
+    lu.assertEquals(#GetCommandParamList('Other', 'X'), 0)
 end

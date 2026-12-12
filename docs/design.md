@@ -247,7 +247,7 @@ Post-write (1s after any command):
 | Field | WLED source | C4 proxy property | Notes |
 |-------|-------------|-------------------|-------|
 | Power | `seg[N].on` | Light On/Off | |
-| Brightness | `seg[N].bri` + master `bri` | Brightness (0-100) | Effective = `(seg_bri * master_bri) / 255` |
+| Brightness | `seg[N].bri` | Brightness (0-100) | The segment's own value, the same one the driver writes. Master `bri` is not folded in (it was until 2026-12-12, which made the slider read back lower than it was set whenever master < 255). |
 | CCT | `seg[N].cct` | Color Temperature (K) | CCT instances only |
 | Online | poll fail counter | Lightv2 online flag + `Connection Status` | 3 fails → offline; any success → online |
 
