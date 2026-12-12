@@ -94,3 +94,46 @@ function TestCapability:test_brightness_wled_to_pct()
     lu.assertEquals(cap.wled_bri_to_pct(255), 100)
     lu.assertEquals(cap.wled_bri_to_pct(128), 50)
 end
+
+function TestCapability:test_kelvin_to_xy_known_points()
+    -- Planckian locus reference points (CIE 1931): 2700 K ~ (0.460, 0.411), 6500 K ~ (0.313, 0.324)
+    local x, y = cap.kelvin_to_xy(2700)
+    lu.assertAlmostEquals(x, 0.460, 0.003)
+    lu.assertAlmostEquals(y, 0.411, 0.003)
+    x, y = cap.kelvin_to_xy(6500)
+    lu.assertAlmostEquals(x, 0.313, 0.003)
+    lu.assertAlmostEquals(y, 0.324, 0.003)
+end
+
+function TestCapability:test_xy_kelvin_roundtrip_within_50k()
+    for _, k in ipairs({2700, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500}) do
+        local rt = cap.xy_to_kelvin(cap.kelvin_to_xy(k))
+        lu.assertTrue(math.abs(rt - k) <= 50,
+            string.format('xy round-trip drift too large at %dK -> %dK', k, rt))
+    end
+end
+
+function TestCapability:test_xy_to_kelvin_rejects_bad_input()
+    lu.assertNil(cap.xy_to_kelvin(nil, 0.3))
+    lu.assertNil(cap.xy_to_kelvin(0.3, '0.3'))
+    lu.assertNil(cap.xy_to_kelvin(0/0, 0.3))
+end
+
+function TestCapability:test_proxy_capabilities_cct()
+    for _, c in ipairs({'CCT', 'CCT (default)', 'CCT (last-known)'}) do
+        local caps = cap.proxy_capabilities(c)
+        lu.assertTrue(caps.dimmer)
+        lu.assertFalse(caps.supports_color)
+        lu.assertTrue(caps.supports_color_correlated_temperature)
+        lu.assertEquals(caps.color_correlated_temperature_min, 2700)
+        lu.assertEquals(caps.color_correlated_temperature_max, 6500)
+    end
+end
+
+function TestCapability:test_proxy_capabilities_brightness_only()
+    local caps = cap.proxy_capabilities('Brightness')
+    lu.assertTrue(caps.dimmer)
+    lu.assertFalse(caps.supports_color)
+    lu.assertFalse(caps.supports_color_correlated_temperature)
+    lu.assertNil(caps.color_correlated_temperature_min)
+end

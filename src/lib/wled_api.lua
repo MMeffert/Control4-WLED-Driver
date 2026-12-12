@@ -78,4 +78,19 @@ function M.parse_presets(raw)
     return list
 end
 
+--- Read a preset ID from the Activate Preset dropdown value.
+--- Control4 passes the chosen label ("3: Evening"); a bare number ("3" or 3) also works.
+--- Returns a positive integer or nil.
+function M.parse_preset_id(value)
+    if type(value) == 'number' then
+        if value >= 1 and value == math.floor(value) then return math.floor(value) end
+        return nil
+    end
+    if type(value) ~= 'string' then return nil end
+    local digits = value:match('^%s*(%d+)')
+    local id = digits and tonumber(digits)
+    if id and id >= 1 then return math.floor(id) end
+    return nil
+end
+
 return M

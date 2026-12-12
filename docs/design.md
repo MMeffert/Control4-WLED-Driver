@@ -132,10 +132,13 @@ HTTP to WLED's JSON API. No MQTT, WebSocket, or UDP in v1.
 
 ### Advertised Lightv2 capabilities
 
-| Segment type | `is_color_temp` | `is_dimmer` | `min_color_temp_kelvin` | `max_color_temp_kelvin` |
-|--------------|-----------------|-------------|-------------------------|-------------------------|
-| CCT | `true` | `true` | `2700` | `6500` |
-| Brightness | `false` | `true` | (not set) | (not set) |
+Static defaults are in `driver.xml` `<capabilities>` (CCT); the detected type is sent with
+`DYNAMIC_CAPABILITIES_CHANGED`, color flags together as the proxy docs require.
+
+| Segment type | `supports_color_correlated_temperature` | `supports_color` | `dimmer` | `color_correlated_temperature_min` | `color_correlated_temperature_max` |
+|--------------|------|-------|------|--------|--------|
+| CCT | `true` | `false` | `true` | `2700` | `6500` |
+| Brightness | `false` | `false` | `true` | (not sent) | (not sent) |
 
 ### Kelvin ↔ WLED `cct` value mapping
 
@@ -187,7 +190,8 @@ pct      = math.floor(wled_bri * 100 / 255 + 0.5)
 | `ON` | `LEVEL` (0-100 optional), `RATE` (ms) | `POST /json/state {seg:[{id:N, on:true, bri:B}], transition:R/100}` | If `LEVEL` omitted, WLED restores last-known `bri`. |
 | `OFF` | `RATE` (ms) | `POST /json/state {seg:[{id:N, on:false}], transition:R/100}` | |
 | `SET_LEVEL` | `LEVEL` (0-100), `RATE` (ms) | `POST /json/state {seg:[{id:N, on:true, bri:B}], transition:R/100}` | `LEVEL=0` → `on:false`. |
-| `SET_COLOR_TEMPERATURE` | `COLOR_TEMPERATURE` (Kelvin), `RATE` (ms) | `POST /json/state {seg:[{id:N, cct:C}], transition:R/100}` | CCT instances only. Brightness instances log error and ignore. |
+| `SET_BRIGHTNESS_TARGET` | `LIGHT_BRIGHTNESS_TARGET` (0-100), `RATE` (ms) | Same as `SET_LEVEL` | Sent instead of `SET_LEVEL` when `supports_target` is on or the light has color. |
+| `SET_COLOR_TARGET` | `LIGHT_COLOR_TARGET_X`, `LIGHT_COLOR_TARGET_Y` (CIE 1931), `LIGHT_COLOR_TARGET_RATE` (ms) | `POST /json/state {seg:[{id:N, cct:C}], transition:R/100}` | x/y converted to Kelvin (`C4:ColorXYtoCCT`, pure fallback in `capability.lua`). CCT instances only; brightness instances log and ignore. |
 | `RAMP_TO_LEVEL` | `LEVEL`, `TIME_PERIOD_IN_SECONDS` | Same as `SET_LEVEL` with `transition:T*10` | Explicit ramp. |
 | `GOTO_LAST_LEVEL` | (none) | `POST /json/state {seg:[{id:N, on:true}]}` | No explicit `bri`; WLED restores. |
 

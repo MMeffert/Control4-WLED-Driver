@@ -40,6 +40,26 @@
     </proxies>
 
     <!-- ================================================================
+         CAPABILITIES (Light v2)
+         Defaults for a CCT segment. driver.lua re-sends the color flags
+         with DYNAMIC_CAPABILITIES_CHANGED once the segment type is known,
+         so brightness-only segments drop the color-temperature control.
+         supports_target: the proxy sends SET_BRIGHTNESS_TARGET and the
+         driver reports LIGHT_BRIGHTNESS_CHANGED.
+         ================================================================ -->
+    <capabilities>
+        <dimmer>True</dimmer>
+        <set_level>True</set_level>
+        <ramp_level>True</ramp_level>
+        <on_off>True</on_off>
+        <supports_target>True</supports_target>
+        <supports_color>False</supports_color>
+        <supports_color_correlated_temperature>True</supports_color_correlated_temperature>
+        <color_correlated_temperature_min>2700</color_correlated_temperature_min>
+        <color_correlated_temperature_max>6500</color_correlated_temperature_max>
+    </capabilities>
+
+    <!-- ================================================================
          CONFIG
          Script, documentation, user-editable properties, and programmable
          commands shown in Composer.
