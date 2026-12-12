@@ -217,3 +217,22 @@ function TestDriver:test_preset_list_kept_when_refresh_fails()
     lu.assertEquals(#GetCommandParamList('Activate Preset', 'PresetID'), 3)
     lu.assertEquals(#GetCommandParamList('Other', 'X'), 0)
 end
+
+function TestDriver:test_segment_names_kept_when_wled_unreachable()
+    local r = responses()
+    local rec = load_driver(base_props('2'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    lu.assertEquals(Properties['Segment'], '2: (unnamed)')
+    r['/json/state'] = nil
+    populate_segment_list()
+    lu.assertEquals(Properties['Segment'], '2: (unnamed)')
+end
+
+function TestDriver:test_first_install_unreachable_offers_numbers()
+    local rec = load_driver(base_props('0'), {})
+    OnDriverInit()
+    OnDriverLateInit()
+    lu.assertEquals(Properties['Segment'], '0')
+    lu.assertStrContains(rec.prop_lists['Segment'], '15')
+end

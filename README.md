@@ -131,7 +131,7 @@ Read-only properties the driver fills in: `Driver Version`, `WLED Firmware Versi
 
 ## Tests and CI
 
-- **Unit tests:** `lua tests/run_tests.lua` (59 tests across capability, state, wled_api, logger, and `test_driver.lua`, which loads
+- **Unit tests:** `lua tests/run_tests.lua` (61 tests across capability, state, wled_api, logger, and `test_driver.lua`, which loads
   `src/driver.lua` against a fake Control4 runtime). To add a test
   file, create `tests/test_<name>.lua` and add a `require('test_<name>')` line to `tests/run_tests.lua`; files are
   not picked up automatically.
@@ -183,6 +183,8 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
   segment 0 on every start, so presets chosen in programming most likely never fired.
 - Proxy notifications and `UpdatePropertyList` are not allowed in `OnDriverInit`, so start-up work runs in
   `OnDriverLateInit`.
+- The driver needs Control4 OS 3.3.0 or later (`minimum_os_version` in `driver.xml`): the Light v2 color API it
+  uses (x/y color, `SET_COLOR_TARGET`, `SET_BRIGHTNESS_TARGET`) arrived in 3.3.0.
 - Brightness is the segment's own `bri`, the value the driver writes; WLED's master brightness is not folded in.
 - Up to 2026-12-12 the driver declared no light capabilities and used command and notification names the Light v2
   proxy does not have (`SET_COLOR_TEMPERATURE`, `COLOR_TEMPERATURE_CHANGED`, `LIGHT_LEVEL_CHANGED`), so CCT and

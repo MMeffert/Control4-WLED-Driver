@@ -194,12 +194,12 @@ function OnDriverInit()
     end })
     log:set_debug(is_debug())
     log:warning('WLED CCT Driver initializing, segment=%d', segment_id_int())
-    set_prop('Connection Status', 'Initializing')
 end
 
 -- Proxy notifications and UpdatePropertyList must wait until Director has wired the
 -- driver up, so start-up work happens here rather than in OnDriverInit.
 function OnDriverLateInit()
+    set_prop('Connection Status', 'Initializing')
     detect_capability_and_advertise(function(cap)
         log:warning('capability detected: %s', cap)
         poll_once(true)
@@ -360,6 +360,8 @@ end
 function populate_segment_list()
     http_get('/json/state', function(ok, body)
         local list = { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15' }
+        -- WLED unreachable and the dropdown already holds a named segment: keep it as it is.
+        if not ok and (prop('Segment') or ''):find(':') then return end
         if ok then
             local parsed = wled_api.parse_state(body)
             if parsed and parsed.seg then

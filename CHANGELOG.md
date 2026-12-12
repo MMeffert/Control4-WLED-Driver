@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. Format: [Ke
 
 ## [Unreleased]
 
+### Changed
+- Requires Control4 OS 3.3.0 or later (`minimum_os_version`), for the Light v2 color and brightness-target API.
+
 ### Fixed
 - `Activate Preset` now fires the chosen preset; the dropdown label (`3: Evening`) was read as an invalid ID.
 - Light capabilities are declared and updated per segment type, so brightness-only segments no longer show a
