@@ -25,9 +25,6 @@ Control4 direct CCT control for discrete warm-white + cool-white strips.
 - Activate any saved WLED preset from Control4 programming (dynamic dropdown)
 - HTTP polling with graceful offline handling
 
-Two of these do not fully work as written in the code today; see "Gotchas and history" (preset activation and the
-brightness-only UI).
-
 Out of scope for v1: RGB / RGBW control, auto-discovery of WLED devices, effect or animation control, audio-reactive
 features, and cloud licensing (such as DriverCentral). The full list and the planned later versions are in `docs/design.md` (sections 2
 and 13).
@@ -57,6 +54,10 @@ polls in a row it sets the `Connection Status` property to `Offline`; any succes
 `Online`. It does not send an offline signal to the light proxy, so Navigator does not show the light as
 offline. It detects whether a segment is CCT or brightness-only from `/json/info` (the `seglc` field), unless
 `Segment Type Override` is set, and remembers the last detected (or overridden) type across Director restarts.
+Once the type is known it tells the light proxy (`DYNAMIC_CAPABILITIES_CHANGED`), so a brightness-only segment
+drops the color-temperature control. The proxy speaks color as CIE 1931 x/y: the driver turns `SET_COLOR_TARGET`
+x/y into Kelvin and reports color back with `LIGHT_COLOR_CHANGED` (color mode 1, color temperature); brightness
+comes in as `SET_BRIGHTNESS_TARGET` and goes back as `LIGHT_BRIGHTNESS_CHANGED`.
 
 ### Files
 
@@ -64,7 +65,7 @@ offline. It detects whether a segment is CCT or brightness-only from `/json/info
 | --- | --- |
 | `src/driver.lua` | Driver entry point: Director lifecycle callbacks, HTTP calls, poll loop, proxy commands, custom actions |
 | `src/driver.xml` | Driver manifest: name, version, Lightv2 proxy (binding 5001), Composer properties and commands |
-| `src/lib/capability.lua` | Kelvin <-> WLED `cct` math, brightness math, `seglc` decoding (no I/O) |
+| `src/lib/capability.lua` | Kelvin <-> WLED `cct` math, Kelvin <-> x/y, brightness math, `seglc` decoding, proxy capabilities (no I/O) |
 | `src/lib/state.lua` | Extracts a segment's state from WLED JSON and diffs it against the last known state (no I/O) |
 | `src/lib/wled_api.lua` | Builds WLED JSON payloads and parses responses (no I/O) |
 | `src/lib/logger.lua` | Small leveled logger; debug messages only when `Debug Logging` is On |
@@ -130,7 +131,8 @@ Read-only properties the driver fills in: `Driver Version`, `WLED Firmware Versi
 
 ## Tests and CI
 
-- **Unit tests:** `lua tests/run_tests.lua` (39 tests across capability, state, wled_api and logger). To add a test
+- **Unit tests:** `lua tests/run_tests.lua` (61 tests across capability, state, wled_api, logger, and `test_driver.lua`, which loads
+  `src/driver.lua` against a fake Control4 runtime). To add a test
   file, create `tests/test_<name>.lua` and add a `require('test_<name>')` line to `tests/run_tests.lua`; files are
   not picked up automatically.
 - **Live device check:** set `WLED_TEST_IP`, then run `tests/test_wled_api_live.sh`. It is a loose smoke check:
@@ -173,14 +175,22 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
 - When `/json/info` is unreachable at start-up, the driver uses the last detected type (shown as
   "(last-known)"), or assumes CCT ("CCT (default)") on a first install. Set `Segment Type Override` if that guess
   is wrong.
-- **Known bug, likely (found 2026-12-06 reading the code, not tested on hardware):** the `Activate Preset`
-  dropdown lists presets as `<id>: <name>`, but `ExecuteCommand` in `src/driver.lua` reads the value with
-  `tonumber(...)`, which returns nothing for a label like `3: Evening`. If Control4 passes the label, the command
-  only logs "invalid PresetID" and no preset fires. The `Segment` property handles the same format correctly by
-  taking the leading digits. `docs/composer-setup.md` says the driver stores only the ID; the code does not do that.
-- **Known gap (found 2026-12-06 reading the code):** the detected type (CCT or brightness-only) is never sent to
-  the light proxy, and `src/driver.xml` declares no light capabilities. The type only makes the driver ignore color
-  temperature commands, so Navigator may show the same controls for both kinds of segment.
+- The `Activate Preset` dropdown is a `DYNAMIC_LIST` parameter: Director asks `GetCommandParamList` for it, the
+  driver answers with `<id>: <name>` labels, and Control4 passes the chosen label back, so the driver takes the
+  leading digits (`wled_api.parse_preset_id`). The `Segment` dropdown is a `DYNAMIC_LIST` property filled with
+  `C4:UpdatePropertyList`, keeping the chosen segment. Up to 2026-12-12 the driver called `UpdateCommandList` and
+  `UpdateProperty_List`, which are not in Control4's API, read the label with `tonumber`, and reset `Segment` to
+  segment 0 on every start, so presets chosen in programming most likely never fired.
+- Proxy notifications and `UpdatePropertyList` are not allowed in `OnDriverInit`, so start-up work runs in
+  `OnDriverLateInit`.
+- The driver needs Control4 OS 3.3.0 or later (`minimum_os_version` in `driver.xml`): the Light v2 color API it
+  uses (x/y color, `SET_COLOR_TARGET`, `SET_BRIGHTNESS_TARGET`) arrived in 3.3.0.
+- Brightness is the segment's own `bri`, the value the driver writes; WLED's master brightness is not folded in.
+- Up to 2026-12-12 the driver declared no light capabilities and used command and notification names the Light v2
+  proxy does not have (`SET_COLOR_TEMPERATURE`, `COLOR_TEMPERATURE_CHANGED`, `LIGHT_LEVEL_CHANGED`), so CCT and
+  brightness-only segments showed the same controls and state did not reach Navigator. The names now follow
+  Control4's proxy protocol docs and template code (`snap-one/docs-driverworks-proxyprotocol`,
+  `snap-one/drivers-template-code-public`); not yet checked on a real Director.
 - Updating the driver in Composer means removing and re-adding it; instance settings (IP, segment) are not kept.
 - The previous README pointed to `docs/dev-notes.md`; that file never existed.
 

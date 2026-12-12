@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Requires Control4 OS 3.3.0 or later (`minimum_os_version`), for the Light v2 color and brightness-target API.
+
+### Fixed
+- `Activate Preset` now fires the chosen preset; the dropdown label (`3: Evening`) was read as an invalid ID.
+- Light capabilities are declared and updated per segment type, so brightness-only segments no longer show a
+  color-temperature control.
+- Color temperature and brightness use the Light v2 proxy's real commands and notifications
+  (`SET_COLOR_TARGET`, `SET_BRIGHTNESS_TARGET`, `LIGHT_COLOR_CHANGED`, `LIGHT_BRIGHTNESS_CHANGED`).
+- The preset and segment dropdowns use Control4's dynamic-list API (`GetCommandParamList`,
+  `C4:UpdatePropertyList`); the old calls did not exist, so the preset list stayed empty.
+- `Segment` keeps its value across Director restarts instead of resetting to segment 0.
+- Changing `Segment` re-detects the light type; changing the IP refreshes both dropdowns.
+- Start-up work moved to `OnDriverLateInit`, where proxy notifications are allowed.
+- Brightness reads back the segment's own value, so the slider no longer drops when WLED's master brightness is
+  below 100%.
+
 ## [1.0.0] - 2026-04-22
 
 ### Added

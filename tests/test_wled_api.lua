@@ -76,3 +76,25 @@ function TestWLEDApi:test_parse_invalid_json_returns_nil()
     lu.assertNil(api.parse_info(''))
     lu.assertNil(api.parse_presets(nil))
 end
+
+function TestWLEDApi:test_parse_preset_id_from_dropdown_label()
+    -- Control4 passes the chosen dropdown label, not just the ID.
+    lu.assertEquals(api.parse_preset_id('3: Evening'), 3)
+    lu.assertEquals(api.parse_preset_id('12: Mirror: warm'), 12)
+    lu.assertEquals(api.parse_preset_id(' 7: Leading space'), 7)
+end
+
+function TestWLEDApi:test_parse_preset_id_bare_number()
+    lu.assertEquals(api.parse_preset_id('3'), 3)
+    lu.assertEquals(api.parse_preset_id(3), 3)
+end
+
+function TestWLEDApi:test_parse_preset_id_rejects_unusable()
+    lu.assertNil(api.parse_preset_id(nil))
+    lu.assertNil(api.parse_preset_id(''))
+    lu.assertNil(api.parse_preset_id('Evening'))
+    lu.assertNil(api.parse_preset_id('0: Off'))
+    lu.assertNil(api.parse_preset_id(0))
+    lu.assertNil(api.parse_preset_id(2.5))
+    lu.assertNil(api.parse_preset_id({}))
+end

@@ -11,8 +11,7 @@
 
 1. Select the instance. Set:
    - `Controller IP Address`: IP of the WLED controller
-   - Click the **Refresh Segments** action in the Actions tab
-   - `Segment`: select from the now-populated dropdown
+   - `Segment`: select from the dropdown, which fills from WLED a few seconds after the IP is set (reselect the driver to see it)
    - Leave `Segment Type Override` as `Auto`
 2. Give the instance a descriptive name (e.g., "Mirror Top").
 3. Save. The `Detected Capability`, `WLED Firmware Version`, and `Connection Status` properties populate within 10 seconds.
@@ -50,7 +49,7 @@ After installing a fresh build, walk through these in order. Any failure blocks 
 - [ ] Brightness slider 0-100 for each
 - [ ] Color wheel on CCT instances (shows 2700K-6500K range)
 - [ ] Color wheel NOT present on brightness-only instance
-- [ ] `Refresh Segments` action repopulates the dropdown from WLED
+- [ ] `Segment` dropdown fills from WLED after the IP is set, and keeps its value after a Director restart
 - [ ] `Activate Preset` dropdown lists all presets from `/presets.json`
 - [ ] Keypad button → `Activate Preset` fires the correct preset on WLED
 - [ ] Kill WLED controller (power cycle or VM stop) → Connection Status goes `Offline` within 30s
@@ -63,5 +62,6 @@ After installing a fresh build, walk through these in order. Any failure blocks 
 
 - **Driver loads but `Connection Status` stays `Initializing`:** bad IP, firewall, or WLED down. Check `curl http://<ip>/json/info` from the Director or your Mac.
 - **CCT instance shows brightness-only UI:** the capability auto-detect may have fallen back to a stale last-known value. Set `Segment Type Override` to `CCT` manually; reload Navigator.
-- **Preset dropdown is empty:** the driver's `populate_preset_list` hasn't run. Change any property (e.g., toggle `Debug Logging`) to trigger a re-init; or remove & re-add the instance.
-- **"Activate Preset" fires wrong preset:** the dropdown's label format is `<id>: <name>`. The driver stores only the ID. If the label looks wrong, run `Refresh Segments` -- it also refreshes presets on the same HTTP round-trip.
+- **Preset dropdown is empty:** check `Preset Count`. If it is 0, the driver has not reached `/presets.json` yet; re-enter `Controller IP Address` to fetch it now (it also refreshes every 5 minutes).
+- **"Activate Preset" fires wrong preset:** the dropdown's label format is `<id>: <name>`; the driver fires the preset whose ID is the number before the colon. If presets were renumbered in WLED, the list refreshes every 5 minutes (or remove and re-add the instance), then pick the preset again in programming.
+- **Brightness-only instance still shows a color-temperature control:** check `Detected Capability`; if it says CCT, set `Segment Type Override` to `Brightness`, then refresh Navigator.

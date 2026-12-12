@@ -16,6 +16,7 @@
     <created>2026-04-22</created>
     <modified>2026-04-22</modified>
     <version>1.0.0</version>
+    <minimum_os_version>3.3.0</minimum_os_version>
 
     <!-- Driver type: generic Lua DriverWorks driver over IP -->
     <control>lua_gen</control>
@@ -38,6 +39,26 @@
     <proxies qty="2">
         <proxy proxybindingid="5001" name="WLED Segment" primary="True">light_v2</proxy>
     </proxies>
+
+    <!-- ================================================================
+         CAPABILITIES (Light v2)
+         Defaults for a CCT segment. driver.lua re-sends the color flags
+         with DYNAMIC_CAPABILITIES_CHANGED once the segment type is known,
+         so brightness-only segments drop the color-temperature control.
+         supports_target: the proxy sends SET_BRIGHTNESS_TARGET and the
+         driver reports LIGHT_BRIGHTNESS_CHANGED.
+         ================================================================ -->
+    <capabilities>
+        <dimmer>True</dimmer>
+        <set_level>True</set_level>
+        <ramp_level>True</ramp_level>
+        <on_off>True</on_off>
+        <supports_target>True</supports_target>
+        <supports_color>False</supports_color>
+        <supports_color_correlated_temperature>True</supports_color_correlated_temperature>
+        <color_correlated_temperature_min>2700</color_correlated_temperature_min>
+        <color_correlated_temperature_max>6500</color_correlated_temperature_max>
+    </capabilities>
 
     <!-- ================================================================
          CONFIG
@@ -72,16 +93,13 @@
                 <readonly>false</readonly>
             </property>
 
-            <!-- WLED segment selector. Populated dynamically via SetPropertyAttribs
-                 after a successful poll (see Task 10). Default 0 = first segment. -->
+            <!-- WLED segment selector. Filled by C4:UpdatePropertyList from /json/state
+                 in OnDriverLateInit and by Refresh Segments; keeps the chosen segment. -->
             <property>
                 <name>Segment</name>
-                <type>LIST</type>
+                <type>DYNAMIC_LIST</type>
                 <default>0</default>
                 <readonly>false</readonly>
-                <items>
-                    <item>0</item>
-                </items>
             </property>
 
             <!-- Override automatic capability detection (seglc).
@@ -163,15 +181,15 @@
                 <description>Query WLED for current segment list and update the Segment dropdown.</description>
             </command>
 
-            <!-- Activate a saved WLED preset; PresetID dropdown populated dynamically -->
+            <!-- Activate a saved WLED preset; the PresetID dropdown comes from
+                 GetCommandParamList in driver.lua ("<id>: <name>" labels). -->
             <command>
                 <name>Activate Preset</name>
-                <description>Activate a saved WLED preset.</description>
+                <description>Activate WLED preset PARAM1 on NAME</description>
                 <params>
                     <param>
                         <name>PresetID</name>
-                        <type>LIST</type>
-                        <default />
+                        <type>DYNAMIC_LIST</type>
                     </param>
                 </params>
             </command>

@@ -17,6 +17,9 @@ local OFFLINE_THRESHOLD = 3
 local POLL_INTERVAL_MS  = 10 * 1000
 local PRESET_REFRESH_MS = 5 * 60 * 1000
 local POST_WRITE_DELAY_MS = 1000
+local LIGHT_PROXY = 5001
+local current_cap = 'CCT'
+local preset_labels = {}   -- "<id>: <name>" entries for the Activate Preset dropdown
 
 -- ---------- property convenience ----------
 local function prop(name)      return Properties[name] end
@@ -65,12 +68,35 @@ local function persist_set(key, value)
     if PersistSetValue then PersistSetValue(key, value) end
 end
 
+-- ---------- color conversion (Light v2 proxy speaks CIE 1931 xy) ----------
+local function kelvin_to_xy(k)
+    if C4 and C4.ColorCCTtoXY then return C4:ColorCCTtoXY(k) end
+    return capability.kelvin_to_xy(k)
+end
+
+local function xy_to_kelvin(x, y)
+    if C4 and C4.ColorXYtoCCT then
+        local k = C4:ColorXYtoCCT(x, y)
+        if k then return k end
+    end
+    return capability.xy_to_kelvin(x, y)
+end
+
+local function is_cct() return current_cap:sub(1, 3) == 'CCT' end
+
+-- Tell the light proxy which controls this segment has (color temperature or brightness only).
+local function advertise_capability(cap)
+    current_cap = cap
+    C4:SendToProxy(LIGHT_PROXY, 'DYNAMIC_CAPABILITIES_CHANGED', capability.proxy_capabilities(cap), 'NOTIFY')
+end
+
 -- ---------- capability detection ----------
 local function detect_capability_and_advertise(on_complete)
     local override = prop('Segment Type Override') or 'Auto'
     if override == 'CCT' or override == 'Brightness' then
         set_prop('Detected Capability', override)
         persist_set('last_capability', override)
+        advertise_capability(override)
         if on_complete then on_complete(override) end
         return
     end
@@ -97,6 +123,7 @@ local function detect_capability_and_advertise(on_complete)
             set_prop('Detected Capability', detected)
             persist_set('last_capability', detected)
         end
+        advertise_capability(detected)
         if on_complete then on_complete(detected) end
     end)
 end
@@ -137,10 +164,17 @@ local function poll_once(force_full_sync)
         local seg_state = state_lib.extract_segment(wled, segment_id_int())
         if not seg_state then return end
         local delta = force_full_sync and seg_state or state_lib.diff(last_state, seg_state)
-        if next(delta) ~= nil then
-            if delta.on  ~= nil then C4:SendToProxy(5001, delta.on and 'ON' or 'OFF', {}) end
-            if delta.bri ~= nil then C4:SendToProxy(5001, 'LIGHT_LEVEL_CHANGED', { LIGHT_LEVEL = capability.wled_bri_to_pct(delta.bri) }) end
-            if delta.cct ~= nil then C4:SendToProxy(5001, 'COLOR_TEMPERATURE_CHANGED', { COLOR_TEMPERATURE = capability.wled_to_kelvin(delta.cct) }) end
+        if delta.on ~= nil or delta.bri ~= nil then
+            local level = seg_state.on and capability.wled_bri_to_pct(seg_state.bri) or 0
+            C4:SendToProxy(LIGHT_PROXY, 'LIGHT_BRIGHTNESS_CHANGED', { LIGHT_BRIGHTNESS_CURRENT = level }, 'NOTIFY')
+        end
+        if delta.cct ~= nil and is_cct() then
+            local x, y = kelvin_to_xy(capability.wled_to_kelvin(seg_state.cct))
+            C4:SendToProxy(LIGHT_PROXY, 'LIGHT_COLOR_CHANGED', {
+                LIGHT_COLOR_CURRENT_X = x,
+                LIGHT_COLOR_CURRENT_Y = y,
+                LIGHT_COLOR_CURRENT_COLOR_MODE = 1,  -- 1 = color temperature
+            }, 'NOTIFY')
         end
         last_state = seg_state
     end)
@@ -160,6 +194,11 @@ function OnDriverInit()
     end })
     log:set_debug(is_debug())
     log:warning('WLED CCT Driver initializing, segment=%d', segment_id_int())
+end
+
+-- Proxy notifications and UpdatePropertyList must wait until Director has wired the
+-- driver up, so start-up work happens here rather than in OnDriverInit.
+function OnDriverLateInit()
     set_prop('Connection Status', 'Initializing')
     detect_capability_and_advertise(function(cap)
         log:warning('capability detected: %s', cap)
@@ -176,16 +215,20 @@ function OnPropertyChanged(property_name)
     if property_name == 'Debug Logging' then
         if log then log:set_debug(is_debug()) end
     elseif property_name == 'Controller IP Address' then
-        -- IP changed: re-detect capability and (Task 11) refresh dropdowns
+        -- IP changed: re-detect capability and refresh both dropdowns
         if log then log:warning('IP changed to %s; re-initializing', ip()) end
-        detect_capability_and_advertise(function() end)
+        detect_capability_and_advertise(function()
+            poll_once(true)
+            populate_segment_list()
+            populate_preset_list()
+        end)
     elseif property_name == 'Segment Type Override' then
-        detect_capability_and_advertise(function() end)
+        detect_capability_and_advertise(function() poll_once(true) end)
+    elseif property_name == 'Segment' then
+        -- Another segment may be the other light type; forget the old segment's state.
+        last_state = nil
+        detect_capability_and_advertise(function() poll_once(true) end)
     end
-end
-
-function OnDriverLateInit()
-    -- Task 8 starts polling here (after Director has finished wiring up)
 end
 
 function OnDriverDestroyed()
@@ -256,13 +299,31 @@ function ReceivedFromProxy(idBinding, strCommand, tParams)
             send_write({ segment_id=seg, on=true, bri=capability.pct_to_wled_bri(lvl), transition_ms=trans_ms })
         end
 
-    elseif strCommand == 'SET_COLOR_TEMPERATURE' then
-        if prop('Detected Capability'):sub(1, 3) ~= 'CCT' then
-            log:warning('SET_COLOR_TEMPERATURE ignored: segment is not CCT')
+    elseif strCommand == 'SET_BRIGHTNESS_TARGET' then
+        -- Sent instead of SET_LEVEL when supports_target is on or the light has color.
+        local lvl = tonumber(tParams.LIGHT_BRIGHTNESS_TARGET or tParams.LEVEL) or 0
+        local ms = rate_to_ms(tParams.RATE or tParams.TIME)
+        if lvl <= 0 then
+            send_write({ segment_id=seg, on=false, transition_ms=ms })
+        else
+            send_write({ segment_id=seg, on=true, bri=capability.pct_to_wled_bri(lvl), transition_ms=ms })
+        end
+
+    elseif strCommand == 'SET_COLOR_TARGET' then
+        -- Navigator's color-temperature control: the target arrives as CIE 1931 x/y.
+        if not is_cct() then
+            log:warning('SET_COLOR_TARGET ignored: segment is not CCT')
             return
         end
-        local k = tonumber(tParams.COLOR_TEMPERATURE) or 2700
-        send_write({ segment_id=seg, cct=capability.kelvin_to_wled(k), transition_ms=trans })
+        local x = tonumber(tParams.LIGHT_COLOR_TARGET_X)
+        local y = tonumber(tParams.LIGHT_COLOR_TARGET_Y)
+        local k = x and y and xy_to_kelvin(x, y)
+        if not k then
+            log:warning('SET_COLOR_TARGET ignored: no usable x/y')
+            return
+        end
+        local ms = rate_to_ms(tParams.LIGHT_COLOR_TARGET_RATE or tParams.RATE)
+        send_write({ segment_id=seg, cct=capability.kelvin_to_wled(k), transition_ms=ms })
 
     elseif strCommand == 'GOTO_LAST_LEVEL' then
         send_write({ segment_id=seg, on=true, transition_ms=trans })
@@ -281,7 +342,8 @@ function ExecuteCommand(strCommand, tParams)
         populate_segment_list()
 
     elseif strCommand == 'Activate Preset' then
-        local id = tonumber(tParams.PresetID)
+        -- The dropdown value is the label "<id>: <name>"; take the leading ID.
+        local id = wled_api.parse_preset_id(tParams.PresetID)
         if id then
             local body = wled_api.build_preset(id)
             http_post_json('/json/state', body, function(ok, _)
@@ -298,35 +360,52 @@ end
 function populate_segment_list()
     http_get('/json/state', function(ok, body)
         local list = { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15' }
+        -- WLED unreachable and the dropdown already holds a named segment: keep it as it is.
+        if not ok and (prop('Segment') or ''):find(':') then return end
         if ok then
             local parsed = wled_api.parse_state(body)
             if parsed and parsed.seg then
                 list = {}
                 for _, s in ipairs(parsed.seg) do
                     local name = (s.n and s.n ~= '') and s.n or '(unnamed)'
-                    table.insert(list, string.format('%d: %s', s.id, name))
+                    -- UpdatePropertyList takes a comma-separated list
+                    table.insert(list, string.format('%d: %s', s.id, (name:gsub(',', ' '))))
                 end
             end
         end
-        C4:UpdateProperty('Segment', list[1] or '0')
-        if C4.UpdateProperty_List then C4:UpdateProperty_List('Segment', list) end
+        -- Keep the segment this instance is set to; only the list and its label change.
+        local current_id = segment_id_int()
+        local selected
+        for _, label in ipairs(list) do
+            if tonumber(label:match('^(%d+)')) == current_id then selected = label ; break end
+        end
+        if not selected then
+            selected = tostring(current_id)
+            table.insert(list, 1, selected)
+        end
+        C4:UpdatePropertyList('Segment', table.concat(list, ','), selected)
     end)
 end
 
 function populate_preset_list()
     http_get('/presets.json', function(ok, body)
-        local names = {}
-        if ok then
-            local presets = wled_api.parse_presets(body)
-            if presets then
-                for _, p in ipairs(presets) do
-                    table.insert(names, string.format('%d: %s', p.id, p.name))
-                end
-                set_prop('Preset Count', tostring(#presets))
-            end
+        if not ok then return end  -- keep the last list
+        local presets = wled_api.parse_presets(body)
+        if not presets then return end
+        local labels = {}
+        for _, p in ipairs(presets) do
+            table.insert(labels, string.format('%d: %s', p.id, p.name))
         end
-        if C4.UpdateCommandList then C4:UpdateCommandList('Activate Preset', 'PresetID', names) end
+        preset_labels = labels
+        set_prop('Preset Count', tostring(#presets))
     end)
 end
 
--- Subsequent tasks add: poll_once, start_poll_loop, ReceivedFromProxy, ExecuteCommand, populate_segment_list, populate_preset_list.
+-- Director calls this when Composer opens a DYNAMIC_LIST command parameter.
+function GetCommandParamList(command, param)
+    if command == 'Activate Preset' and param == 'PresetID' then
+        return preset_labels
+    end
+    return {}
+end
+

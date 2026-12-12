@@ -58,4 +58,52 @@ function M.decode_seglc(lc)
     return nil
 end
 
+-- ---------- CIE 1931 xy <-> Kelvin (Light v2 proxy speaks color as xy) ----------
+-- Control4 OS 3.3+ provides C4:ColorCCTtoXY / C4:ColorXYtoCCT; driver.lua prefers those.
+-- These pure versions are the fallback and keep the mapping unit-testable.
+
+--- Kelvin -> CIE 1931 (x, y) on the Planckian locus (Kim et al. cubic spline, 1667-25000 K).
+function M.kelvin_to_xy(kelvin)
+    local t = clamp(kelvin, 1667, 25000)
+    local x
+    if t <= 4000 then
+        x = -0.2661239e9 / t^3 - 0.2343589e6 / t^2 + 0.8776956e3 / t + 0.179910
+    else
+        x = -3.0258469e9 / t^3 + 2.1070379e6 / t^2 + 0.2226347e3 / t + 0.240390
+    end
+    local y
+    if t <= 2222 then
+        y = -1.1063814 * x^3 - 1.34811020 * x^2 + 2.18555832 * x - 0.20219683
+    elseif t <= 4000 then
+        y = -0.9549476 * x^3 - 1.37418593 * x^2 + 2.09137015 * x - 0.16748867
+    else
+        y = 3.0817580 * x^3 - 5.87338670 * x^2 + 3.75112997 * x - 0.37001483
+    end
+    return x, y
+end
+
+--- CIE 1931 (x, y) -> Kelvin (McCamy's approximation), rounded. Returns nil for unusable input.
+function M.xy_to_kelvin(x, y)
+    if type(x) ~= 'number' or type(y) ~= 'number' then return nil end
+    if x ~= x or y ~= y or y == 0.1858 then return nil end
+    local n = (x - 0.3320) / (0.1858 - y)
+    return iround(449 * n^3 + 3525 * n^2 + 6823.3 * n + 5520.33)
+end
+
+--- Light v2 capabilities for a segment type, for DYNAMIC_CAPABILITIES_CHANGED.
+--- Color flags are always sent together, as the proxy docs require.
+function M.proxy_capabilities(cap)
+    local is_cct = (type(cap) == 'string' and cap:sub(1, 3) == 'CCT')
+    local caps = {
+        dimmer = true,
+        supports_color = false,
+        supports_color_correlated_temperature = is_cct,
+    }
+    if is_cct then
+        caps.color_correlated_temperature_min = KELVIN_MIN
+        caps.color_correlated_temperature_max = KELVIN_MAX
+    end
+    return caps
+end
+
 return M
