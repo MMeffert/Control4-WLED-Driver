@@ -153,6 +153,17 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
 `CHANGELOG.md` entry, build with `scripts/build.sh`, smoke-test in Composer Pro, tag `vX.Y.Z`, and attach
 `build/wled_cct.c4z` to a GitHub release (as was done for `v1.0.0`). There is no DEPLOY.md.
 
+## Known issues
+
+- **The released v1.0.0 driver switches every light to the first segment when the Director restarts.** On each
+  start, and whenever `Refresh Segments` runs, v1.0.0 sets `Segment` to the first segment WLED reports (segment 0
+  if WLED does not answer). Every instance then controls that one segment, so lights set up for other segments
+  control the wrong part of the strip until `Segment` is chosen again in Composer. The fix (keep the chosen
+  segment) is on `main` but not released: the only published build is still v1.0.0, and the fix has not been
+  checked on a real Director. Until a new release, either re-select `Segment` on each instance after a restart, or
+  build the driver from `main` (see Setup) and install that; updating means removing and re-adding each instance
+  and setting it up again.
+
 ## Gotchas and history
 
 - **2026-04-22:** designed, built and released as v1.0.0 in one day. It started as a sandbox project and was
@@ -180,7 +191,7 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
   leading digits (`wled_api.parse_preset_id`). The `Segment` dropdown is a `DYNAMIC_LIST` property filled with
   `C4:UpdatePropertyList`, keeping the chosen segment. Up to 2026-12-12 the driver called `UpdateCommandList` and
   `UpdateProperty_List`, which are not in Control4's API, read the label with `tonumber`, and reset `Segment` to
-  segment 0 on every start, so presets chosen in programming most likely never fired.
+  the first segment on every start (see Known issues), so presets chosen in programming most likely never fired.
 - Proxy notifications and `UpdatePropertyList` are not allowed in `OnDriverInit`, so start-up work runs in
   `OnDriverLateInit`.
 - The driver needs Control4 OS 3.3.0 or later (`minimum_os_version` in `driver.xml`): the Light v2 color API it
