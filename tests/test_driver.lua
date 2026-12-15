@@ -399,3 +399,46 @@ function TestDriver:test_reading_taken_during_a_write_does_not_stop_a_fade()
     lu.assertEquals(#pending(rec, 60000), 1)       -- step 3 still scheduled
     held(1, '{"success":true}', 200, {}, nil)
 end
+
+function TestDriver:test_on_without_level_keeps_the_level_just_set()
+    local rec = load_driver(base_props('0'), responses())   -- last poll: bri 255
+    OnDriverInit()
+    OnDriverLateInit()
+    ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '10' })      -- bri 26
+    ReceivedFromProxy(5001, 'OFF', {})
+    ReceivedFromProxy(5001, 'ON', {})                           -- WLED turns back on at 26
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '20', TIME = '120000' })
+    lu.assertEquals(bri(rec.posts[1]), 39)
+end
+
+function TestDriver:test_failed_write_forgets_the_level()
+    local rec = load_driver(base_props('0'), responses())
+    OnDriverInit()
+    OnDriverLateInit()
+    C4.urlPost = function(_, url, body, headers, cb) table.insert(rec.posts, body); cb(1, '', 503, {}, nil) end
+    ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '10' })
+    rec.posts = {}
+    -- Level unknown, so no line to fade along: one write, as long as WLED allows.
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '20', TIME = '120000' })
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 51)
+    lu.assertEquals(tt(rec.posts[1]), 655)
+end
+
+function TestDriver:test_ip_change_forgets_the_old_controller()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    -- Hold the GET answers so the new controller has not been read yet.
+    C4.urlGet = function() end
+    Properties['Controller IP Address'] = '10.0.0.6'
+    OnPropertyChanged('Controller IP Address')
+    rec.posts = {}
+    -- The old controller was at 100%; that must not be the start of a fade on the new one.
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '120000' })
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertStrContains(rec.posts[1], '"on":false')
+    lu.assertEquals(tt(rec.posts[1]), 655)
+end

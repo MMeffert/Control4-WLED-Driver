@@ -142,7 +142,7 @@ Read-only properties the driver fills in: `Driver Version`, `WLED Firmware Versi
 
 ## Tests and CI
 
-- **Unit tests:** `lua tests/run_tests.lua` (81 tests across capability, state, wled_api, fade, logger, and `test_driver.lua`, which loads
+- **Unit tests:** `lua tests/run_tests.lua` (84 tests across capability, state, wled_api, fade, logger, and `test_driver.lua`, which loads
   `src/driver.lua` against a fake Control4 runtime). To add a test
   file, create `tests/test_<name>.lua` and add a `require('test_<name>')` line to `tests/run_tests.lua`; files are
   not picked up automatically.
@@ -222,7 +222,9 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
   stopped with `:Cancel()`. Fixed in code; not yet checked on a real Director.
 - WLED runs one fade at a time per segment, for brightness and color together. On WLED 0.15 a color or brightness
   change sent while a fade is running ends when that fade was due to end (up to about a minute during a stepped
-  fade), and a change with no fade time stops the running fade at once.
+  fade), and a change with no fade time stops the running fade at once. WLED 0.15 also stops every segment's fade
+  when the controller's most recent fade ends, so a short fade sent to another segment of the same controller can
+  make a long fade on this one jump to its current step's level (the next step carries on from there).
 - WLED only fades if its LED setting "Enable transitions" (crossfade) is on (WLED 0.15 skips the fade time when it
   is off).
 - Updating the driver in Composer means removing and re-adding it; instance settings (IP, segment) are not kept.

@@ -199,7 +199,9 @@ pct      = math.floor(wled_bri * 100 / 255 + 0.5)
 655 (65.5 s); a longer brightness fade is sent as steps about 60 s apart along a straight line from the last level
 the driver set or read (`src/lib/fade.lua`), each fading 1 s less than the gap to the next step (WLED 0.15 ends a
 change that arrives mid-fade when the running fade ends). A new brightness command or preset stops it, and so does a
-poll, taken with no write in flight, that shows a level other than the step's.
+poll, taken with no write in flight, that shows a level other than the step's. The start level is the last one the
+driver wrote or read from such a poll; it is forgotten after a failed write or an IP or segment change, and a long
+fade with no known start is sent as one 65.5 s write.
 
 ### Custom driver actions (in Composer Programming)
 

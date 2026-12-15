@@ -15,7 +15,7 @@ local preset_timer     = nil
 local after_write_timer = nil
 local fade_timer       = nil   -- next step of a fade longer than WLED can do in one write
 local fade_expect      = nil   -- { on, bri } the running stepped fade last set
-local known_bri        = nil   -- latest known level (WLED bri, 0 = off), from our writes and polls
+local known            = nil   -- latest known { on, bri } of the segment, from our writes and polls
 local write_seq        = 0     -- bumped on every write, so a poll can tell a write happened meanwhile
 local writes_in_flight = 0
 local offline_fails    = 0
@@ -185,7 +185,7 @@ local function poll_once(force_full_sync)
         local seg_state = state_lib.extract_segment(wled, segment_id_int())
         if not seg_state then return end
         if quiet and seq == write_seq then
-            known_bri = seg_state.on and seg_state.bri or 0
+            known = { on = seg_state.on, bri = seg_state.bri }
             -- Someone else (a preset, the WLED app, another instance) changed the light: stop the
             -- stepped fade so its next step does not undo that.
             if fade_timer and fade_expect and
@@ -249,6 +249,8 @@ function OnPropertyChanged(property_name)
         -- IP changed: re-detect capability and refresh both dropdowns
         if log then log:warning('IP changed to %s; re-initializing', ip()) end
         stop_fade()
+        known = nil
+        write_seq = write_seq + 1   -- a reading still on its way is from the old controller
         detect_capability_and_advertise(function()
             poll_once(true)
             populate_segment_list()
@@ -259,7 +261,8 @@ function OnPropertyChanged(property_name)
     elseif property_name == 'Segment' then
         -- Another segment may be the other light type; forget the old segment's state.
         last_state = nil
-        known_bri = nil
+        known = nil
+        write_seq = write_seq + 1
         stop_fade()
         detect_capability_and_advertise(function() poll_once(true) end)
     end
@@ -292,17 +295,19 @@ end
 
 local function send_write(payload_opts)
     -- Remember the level this write sets, so a fade sent straight after starts from it.
-    if payload_opts.on == false then
-        known_bri = 0
-    elseif payload_opts.bri then
-        known_bri = payload_opts.bri
-    elseif payload_opts.on == true then
-        known_bri = last_state and last_state.bri or nil   -- WLED turns back on at its last level
+    -- WLED keeps a segment's brightness while it is off and turns it back on at that level.
+    if payload_opts.bri then
+        known = { on = payload_opts.on ~= false, bri = payload_opts.bri }
+    elseif payload_opts.on == false then
+        known = { on = false, bri = known and known.bri }
+    elseif payload_opts.on == true and known then
+        known.on = true
     end
     local body = wled_api.build_write(payload_opts)
     post_state(body, function(ok, _)
         if ok then mark_online_if_was_offline()
         else
+            known = nil   -- the level is unknown until the next reading
             log:warning('write failed: offline_counter=%d', offline_fails)
             -- writes do not themselves push offline count past threshold; leave poll loop to do that
         end
@@ -316,9 +321,11 @@ local function rate_to_ms(rate)
     return math.floor(n)
 end
 
--- This segment's level as a WLED bri (0 = off); nil before the first reading.
+-- This segment's level as a WLED bri (0 = off); nil when not known (no reading yet).
 local function current_bri()
-    return known_bri
+    if not known then return nil end
+    if known.on then return known.bri end   -- nil if its brightness was never seen
+    return 0
 end
 
 -- Fade this segment's brightness to target_bri (WLED 0-255; 0 = off) over ms milliseconds.
@@ -425,7 +432,7 @@ function ExecuteCommand(strCommand, tParams)
         local id = wled_api.parse_preset_id(tParams.PresetID)
         if id then
             stop_fade()  -- the preset sets its own level
-            known_bri = nil  -- unknown until the next reading
+            known = nil  -- unknown until the next reading
             local body = wled_api.build_preset(id)
             post_state(body, function(ok, _)
                 if ok then mark_online_if_was_offline() end
