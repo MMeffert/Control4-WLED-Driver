@@ -24,7 +24,13 @@ end
 
 --- Build a POST /json/state payload for a single segment write.
 --- opts: { segment_id, on?, bri?, cct?, transition_ms? }
---- transition_ms is mapped to WLED's 100ms-unit transition field.
+--- transition_ms is sent as `tt`, WLED's one-off transition in 100 ms units, so a fade from
+--- Control4 does not change WLED's own default transition (used by presets and the WLED app).
+--- WLED holds the time as a 16-bit millisecond count, so values over 655 units wrap around
+--- (a 10-minute fade would become about 10 s); the value is capped at 655 (65.5 s). Longer fades
+--- are split into steps by fade.lua.
+M.MAX_TRANSITION_UNITS = 655
+
 function M.build_write(opts)
     local seg = { id = opts.segment_id }
     if opts.on  ~= nil then seg.on  = opts.on  end
@@ -32,7 +38,8 @@ function M.build_write(opts)
     if opts.cct ~= nil then seg.cct = opts.cct end
     local root = { seg = { seg } }
     if opts.transition_ms ~= nil then
-        root.transition = math.floor(opts.transition_ms / 100)
+        local units = math.floor(math.max(0, opts.transition_ms) / 100)
+        root.tt = math.min(units, M.MAX_TRANSITION_UNITS)
     end
     return json_encode(root)
 end

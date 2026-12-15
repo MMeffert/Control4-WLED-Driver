@@ -50,6 +50,8 @@ After installing a fresh build, walk through these in order. Any failure blocks 
 - [ ] Color wheel on CCT instances (shows 2700K-6500K range)
 - [ ] Color wheel NOT present on brightness-only instance
 - [ ] `Segment` dropdown fills from WLED after the IP is set, and keeps its value after a Director restart
+- [ ] Programming → `Ramp to level` over 10 seconds takes about 10 seconds; over 2 minutes takes about 2 minutes
+  (the brightness moves in steps about every minute)
 - [ ] `Activate Preset` dropdown lists all presets from `/presets.json`
 - [ ] Keypad button → `Activate Preset` fires the correct preset on WLED
 - [ ] Kill WLED controller (power cycle or VM stop) → Connection Status goes `Offline` within 30s

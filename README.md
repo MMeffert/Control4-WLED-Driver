@@ -59,6 +59,16 @@ drops the color-temperature control. The proxy speaks color as CIE 1931 x/y: the
 x/y into Kelvin and reports color back with `LIGHT_COLOR_CHANGED` (color mode 1, color temperature); brightness
 comes in as `SET_BRIGHTNESS_TARGET` and goes back as `LIGHT_BRIGHTNESS_CHANGED`.
 
+Fades: every command's fade time is sent to WLED as `tt` (this write only, in 100 ms units), so Control4 does not
+change WLED's own default transition. One WLED write can fade for at most 65.5 seconds, so a longer brightness fade
+(up to 24 hours, declared to the proxy as `brightness_rate_max`) is sent as a series of writes about a minute apart,
+each fading to the next point on a straight line from the current level (the last level the driver set or read) to
+the target. Each step stops fading one second before the next is sent, because WLED 0.15 finishes a change that
+arrives during a running fade when that fade was due to end. A fade to off puts back the starting level as it turns
+off, so the next "on" returns to it. A new brightness command or preset on the same instance stops a stepped fade,
+and so does a reading that shows the light was changed elsewhere (a preset from another instance, the WLED app).
+Color-temperature fades are limited to 65.5 seconds (`color_rate_max`).
+
 ### Files
 
 | Path | What it is |
@@ -68,6 +78,7 @@ comes in as `SET_BRIGHTNESS_TARGET` and goes back as `LIGHT_BRIGHTNESS_CHANGED`.
 | `src/lib/capability.lua` | Kelvin <-> WLED `cct` math, Kelvin <-> x/y, brightness math, `seglc` decoding, proxy capabilities (no I/O) |
 | `src/lib/state.lua` | Extracts a segment's state from WLED JSON and diffs it against the last known state (no I/O) |
 | `src/lib/wled_api.lua` | Builds WLED JSON payloads and parses responses (no I/O) |
+| `src/lib/fade.lua` | Splits a fade longer than one WLED write can do into timed steps (no I/O) |
 | `src/lib/logger.lua` | Small leveled logger; debug messages only when `Debug Logging` is On |
 | `src/wled_cct.c4zproj` | Packaging manifest: which files go into the `.c4z` |
 | `src/www/driver_documentation.rtf` | Documentation shown in Composer's driver documentation pane |
@@ -131,7 +142,7 @@ Read-only properties the driver fills in: `Driver Version`, `WLED Firmware Versi
 
 ## Tests and CI
 
-- **Unit tests:** `lua tests/run_tests.lua` (61 tests across capability, state, wled_api, logger, and `test_driver.lua`, which loads
+- **Unit tests:** `lua tests/run_tests.lua` (84 tests across capability, state, wled_api, fade, logger, and `test_driver.lua`, which loads
   `src/driver.lua` against a fake Control4 runtime). To add a test
   file, create `tests/test_<name>.lua` and add a `require('test_<name>')` line to `tests/run_tests.lua`; files are
   not picked up automatically.
@@ -139,7 +150,7 @@ Read-only properties the driver fills in: `Driver Version`, `WLED Firmware Versi
   it fetches `/json/info`, `/json/state` and `/presets.json` and looks for the strings `ver`, `seglc`, `seg` and
   `n` anywhere in each response (values included), so it proves the device answers but not that every field is intact. Needs
   `curl` and `python3`.
-- **Manual Composer smoke test:** the 14-item checklist in `docs/composer-setup.md`. Recommended before a release,
+- **Manual Composer smoke test:** the 15-item checklist in `docs/composer-setup.md`. Recommended before a release,
   not enforced.
 
 CI has one GitHub Actions workflow, `.github/workflows/test.yml` ("Unit tests"). It runs on pushes to `main` and on
@@ -202,6 +213,20 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
   brightness-only segments showed the same controls and state did not reach Navigator. The names now follow
   Control4's proxy protocol docs and template code (`snap-one/docs-driverworks-proxyprotocol`,
   `snap-one/drivers-template-code-public`); not yet checked on a real Director.
+- Up to 2026-12-14 timed fades from programming did not last the time set. `RAMP_TO_LEVEL` was read from a
+  `TIME_PERIOD_IN_SECONDS` parameter Control4 does not send (it sends `TIME` in milliseconds), so every ramp was
+  instant; WLED keeps a fade time as a 16-bit millisecond count, so fades over 65.5 seconds wrapped around (a
+  10-minute fade came out at about 10 seconds); and with no `brightness_rate_max` declared, the proxy caps fades at
+  65,535 ms. Fades also used WLED's `transition` field, which changes WLED's default for presets and the WLED app.
+  The driver also stopped its timers with `C4:KillTimer`, which is for `C4:AddTimer` ids; `C4:SetTimer` timers are
+  stopped with `:Cancel()`. Fixed in code; not yet checked on a real Director.
+- WLED runs one fade at a time per segment, for brightness and color together. On WLED 0.15 a color or brightness
+  change sent while a fade is running ends when that fade was due to end (up to about a minute during a stepped
+  fade), and a change with no fade time stops the running fade at once. WLED 0.15 also stops every segment's fade
+  when the controller's most recent fade ends, so a short fade sent to another segment of the same controller can
+  make a long fade on this one jump to its current step's level (the next step carries on from there).
+- WLED only fades if its LED setting "Enable transitions" (crossfade) is on (WLED 0.15 skips the fade time when it
+  is off).
 - Updating the driver in Composer means removing and re-adding it; instance settings (IP, segment) are not kept.
 - The previous README pointed to `docs/dev-notes.md`; that file never existed.
 

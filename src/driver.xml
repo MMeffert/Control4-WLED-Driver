@@ -47,6 +47,12 @@
          so brightness-only segments drop the color-temperature control.
          supports_target: the proxy sends SET_BRIGHTNESS_TARGET and the
          driver reports LIGHT_BRIGHTNESS_CHANGED.
+         Fade limits (ms): without brightness_rate_max the proxy caps
+         brightness fades at 65535 ms (its documented default); the driver
+         splits long fades into steps, so up to 24 hours is allowed. One
+         WLED write fades for at most 65500 ms, so that is the color
+         (temperature) limit; color_rate_max defaults to 0. Behavior 2 =
+         brightness and color fade at separate rates.
          ================================================================ -->
     <capabilities>
         <dimmer>True</dimmer>
@@ -54,6 +60,11 @@
         <ramp_level>True</ramp_level>
         <on_off>True</on_off>
         <supports_target>True</supports_target>
+        <brightness_rate_min>0</brightness_rate_min>
+        <brightness_rate_max>86400000</brightness_rate_max>
+        <color_rate_behavior>2</color_rate_behavior>
+        <color_rate_min>0</color_rate_min>
+        <color_rate_max>65500</color_rate_max>
         <supports_color>False</supports_color>
         <supports_color_correlated_temperature>True</supports_color_correlated_temperature>
         <color_correlated_temperature_min>2700</color_correlated_temperature_min>
