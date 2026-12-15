@@ -61,9 +61,13 @@ comes in as `SET_BRIGHTNESS_TARGET` and goes back as `LIGHT_BRIGHTNESS_CHANGED`.
 
 Fades: every command's fade time is sent to WLED as `tt` (this write only, in 100 ms units), so Control4 does not
 change WLED's own default transition. One WLED write can fade for at most 65.5 seconds, so a longer brightness fade
-(up to 24 hours, declared to the proxy as `brightness_rate_max`) is sent as a series of writes, each fading for up
-to 60 seconds to the next point on a straight line from the current level to the target. Any new brightness
-command or preset stops a stepped fade. Color-temperature fades are limited to 65.5 seconds (`color_rate_max`).
+(up to 24 hours, declared to the proxy as `brightness_rate_max`) is sent as a series of writes about a minute apart,
+each fading to the next point on a straight line from the current level (the last level the driver set or read) to
+the target. Each step stops fading one second before the next is sent, because WLED 0.15 finishes a change that
+arrives during a running fade when that fade was due to end. A fade to off puts back the starting level as it turns
+off, so the next "on" returns to it. A new brightness command or preset on the same instance stops a stepped fade,
+and so does a reading that shows the light was changed elsewhere (a preset from another instance, the WLED app).
+Color-temperature fades are limited to 65.5 seconds (`color_rate_max`).
 
 ### Files
 
@@ -138,7 +142,7 @@ Read-only properties the driver fills in: `Driver Version`, `WLED Firmware Versi
 
 ## Tests and CI
 
-- **Unit tests:** `lua tests/run_tests.lua` (76 tests across capability, state, wled_api, fade, logger, and `test_driver.lua`, which loads
+- **Unit tests:** `lua tests/run_tests.lua` (81 tests across capability, state, wled_api, fade, logger, and `test_driver.lua`, which loads
   `src/driver.lua` against a fake Control4 runtime). To add a test
   file, create `tests/test_<name>.lua` and add a `require('test_<name>')` line to `tests/run_tests.lua`; files are
   not picked up automatically.
@@ -216,6 +220,9 @@ There is no deploy; users install the `.c4z` themselves. A release is: bump `<ve
   65,535 ms. Fades also used WLED's `transition` field, which changes WLED's default for presets and the WLED app.
   The driver also stopped its timers with `C4:KillTimer`, which is for `C4:AddTimer` ids; `C4:SetTimer` timers are
   stopped with `:Cancel()`. Fixed in code; not yet checked on a real Director.
+- WLED runs one fade at a time per segment, for brightness and color together. On WLED 0.15 a color or brightness
+  change sent while a fade is running ends when that fade was due to end (up to about a minute during a stepped
+  fade), and a change with no fade time stops the running fade at once.
 - WLED only fades if its LED setting "Enable transitions" (crossfade) is on (WLED 0.15 skips the fade time when it
   is off).
 - Updating the driver in Composer means removing and re-adding it; instance settings (IP, segment) are not kept.

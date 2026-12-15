@@ -10,10 +10,11 @@ All notable changes to this project will be documented in this file. Format: [Ke
 ### Fixed
 - Timed fades from Control4 programming last the time set. `Ramp to level` read its time from a parameter Control4
   does not send, so it was instant; it now reads `TIME` (milliseconds).
-- Fades longer than 65.5 seconds are sent to WLED in steps of up to 60 seconds, because WLED wraps longer fade times
-  (a 10-minute fade used to take about 10 seconds). The driver declares `brightness_rate_max` (24 hours) so the
-  proxy no longer caps brightness fades at 65.5 seconds, and `color_rate_min`/`color_rate_max`/
-  `color_rate_behavior` for color-temperature fades. A new brightness command or preset stops a stepped fade.
+- Fades longer than 65.5 seconds are sent to WLED in steps about a minute apart, because WLED wraps longer fade
+  times (a 10-minute fade used to take about 10 seconds). The driver declares `brightness_rate_max` (24 hours) so
+  the proxy no longer caps brightness fades at 65.5 seconds, and `color_rate_min`/`color_rate_max`/
+  `color_rate_behavior` for color-temperature fades. A new brightness command or preset, or a change made
+  elsewhere, stops a stepped fade; a stepped fade to off keeps the starting level for the next "on".
 - Fade times are sent as WLED's one-off `tt`, so a fade from Control4 no longer changes WLED's default transition
   used by presets and the WLED app.
 - Timers are stopped with `:Cancel()`, as `C4:SetTimer` requires; `C4:KillTimer` did not stop them.

@@ -295,17 +295,19 @@ function TestDriver:test_long_fade_is_sent_in_steps()
     ReceivedFromProxy(5001, 'SET_BRIGHTNESS_TARGET', { LIGHT_BRIGHTNESS_TARGET = '0', RATE = '600000' })
     lu.assertEquals(#rec.posts, 1)
     lu.assertEquals(bri(rec.posts[1]), 230)
-    lu.assertEquals(tt(rec.posts[1]), 600)
+    lu.assertEquals(tt(rec.posts[1]), 590)          -- 59 s fade, then the next step at 60 s
     lu.assertStrContains(rec.posts[1], '"on":true')
     for i = 2, 10 do
         local next_step = pending(rec, 60000)
         lu.assertEquals(#next_step, 1, 'step ' .. i)
         fire(next_step[1])
         lu.assertEquals(#rec.posts, i)
-        lu.assertEquals(tt(rec.posts[i]), 600)
     end
+    lu.assertEquals(tt(rec.posts[9]), 590)
     lu.assertEquals(bri(rec.posts[5]), 128)
     lu.assertStrContains(rec.posts[10], '"on":false')
+    lu.assertEquals(tt(rec.posts[10]), 600)
+    lu.assertEquals(bri(rec.posts[10]), 255)        -- next "on" comes back at the starting level
     lu.assertEquals(#pending(rec, 60000), 0)   -- nothing left to send
 end
 
@@ -347,4 +349,53 @@ function TestDriver:test_after_write_poll_replaces_the_previous_one()
     ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '10' })
     ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '20' })
     lu.assertEquals(#pending(rec, 1000), 1)
+end
+
+function TestDriver:test_fade_starts_from_the_level_just_set()
+    -- Set 10% then ramp at once, before any poll: the ramp starts at 10%, not the last poll (100%).
+    local rec = load_driver(base_props('0'), responses())
+    OnDriverInit()
+    OnDriverLateInit()
+    ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '10' })      -- bri 26
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '20', TIME = '120000' })  -- to bri 51
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 39)   -- halfway from 26 to 51, rounded up
+end
+
+function TestDriver:test_change_from_elsewhere_stops_a_long_fade()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '600000' })   -- first step bri 230
+    local step2 = pending(rec, 60000)[1]
+    -- The after-write reading matches the step: the fade carries on.
+    r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":true,"bri":230,"cct":127}]}'
+    fire(pending(rec, 1000)[1])
+    lu.assertFalse(step2.cancelled)
+    -- A preset from another instance (or the WLED app) sets segment 0 to 40: the fade stops.
+    r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":true,"bri":40,"cct":127}]}'
+    local poll_tick = rec.timers[1]   -- the repeating 10 s poll
+    lu.assertTrue(poll_tick.rep)
+    poll_tick.fn(poll_tick)
+    lu.assertTrue(step2.cancelled)
+end
+
+function TestDriver:test_reading_taken_during_a_write_does_not_stop_a_fade()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '600000' })
+    local step2 = pending(rec, 60000)[1]
+    -- Hold the next POST answer back, so the write is still in flight when a poll goes out.
+    local held
+    C4.urlPost = function(_, url, body, headers, cb) table.insert(rec.posts, body); held = cb end
+    fire(step2)                                    -- step 2 (bri 204) sent, not yet answered
+    local poll_tick = rec.timers[1]
+    r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":true,"bri":230,"cct":127}]}'
+    poll_tick.fn(poll_tick)                        -- reading still shows step 1
+    lu.assertEquals(#pending(rec, 60000), 1)       -- step 3 still scheduled
+    held(1, '{"success":true}', 200, {}, nil)
 end

@@ -14,6 +14,10 @@ local poll_timer       = nil
 local preset_timer     = nil
 local after_write_timer = nil
 local fade_timer       = nil   -- next step of a fade longer than WLED can do in one write
+local fade_expect      = nil   -- { on, bri } the running stepped fade last set
+local known_bri        = nil   -- latest known level (WLED bri, 0 = off), from our writes and polls
+local write_seq        = 0     -- bumped on every write, so a poll can tell a write happened meanwhile
+local writes_in_flight = 0
 local offline_fails    = 0
 local OFFLINE_THRESHOLD = 3
 local POLL_INTERVAL_MS  = 10 * 1000
@@ -29,6 +33,11 @@ local preset_labels = {}   -- "<id>: <name>" entries for the Activate Preset dro
 local function cancel_timer(t)
     if t and t.Cancel then t:Cancel() end
     return nil
+end
+
+local function stop_fade()
+    fade_timer = cancel_timer(fade_timer)
+    fade_expect = nil
 end
 
 -- ---------- property convenience ----------
@@ -158,6 +167,8 @@ local function mark_offline_if_threshold_reached()
 end
 
 local function poll_once(force_full_sync)
+    -- A reading shows WLED's settled state only if no write of ours was in flight or sent meanwhile.
+    local seq, quiet = write_seq, writes_in_flight == 0
     http_get('/json/state', function(ok, body)
         set_prop('Last Poll', os.date('%H:%M:%S') .. (ok and ' OK' or ' failed'))
         if not ok then
@@ -173,6 +184,16 @@ local function poll_once(force_full_sync)
         mark_online_if_was_offline()
         local seg_state = state_lib.extract_segment(wled, segment_id_int())
         if not seg_state then return end
+        if quiet and seq == write_seq then
+            known_bri = seg_state.on and seg_state.bri or 0
+            -- Someone else (a preset, the WLED app, another instance) changed the light: stop the
+            -- stepped fade so its next step does not undo that.
+            if fade_timer and fade_expect and
+               (seg_state.on ~= fade_expect.on or seg_state.bri ~= fade_expect.bri) then
+                log:warning('fade stopped: the light was changed from outside this driver')
+                stop_fade()
+            end
+        end
         local delta = force_full_sync and seg_state or state_lib.diff(last_state, seg_state)
         if delta.on ~= nil or delta.bri ~= nil then
             local level = seg_state.on and capability.wled_bri_to_pct(seg_state.bri) or 0
@@ -227,7 +248,7 @@ function OnPropertyChanged(property_name)
     elseif property_name == 'Controller IP Address' then
         -- IP changed: re-detect capability and refresh both dropdowns
         if log then log:warning('IP changed to %s; re-initializing', ip()) end
-        fade_timer = cancel_timer(fade_timer)
+        stop_fade()
         detect_capability_and_advertise(function()
             poll_once(true)
             populate_segment_list()
@@ -238,7 +259,8 @@ function OnPropertyChanged(property_name)
     elseif property_name == 'Segment' then
         -- Another segment may be the other light type; forget the old segment's state.
         last_state = nil
-        fade_timer = cancel_timer(fade_timer)
+        known_bri = nil
+        stop_fade()
         detect_capability_and_advertise(function() poll_once(true) end)
     end
 end
@@ -247,7 +269,7 @@ function OnDriverDestroyed()
     poll_timer        = cancel_timer(poll_timer)
     preset_timer      = cancel_timer(preset_timer)
     after_write_timer = cancel_timer(after_write_timer)
-    fade_timer        = cancel_timer(fade_timer)
+    stop_fade()
 end
 
 -- ---------- proxy command dispatch ----------
@@ -258,9 +280,27 @@ local function schedule_post_write_reconcile()
     end, false)
 end
 
+-- Every POST to /json/state goes through here so polls can tell a write was in flight.
+local function post_state(body, callback)
+    write_seq = write_seq + 1
+    writes_in_flight = writes_in_flight + 1
+    http_post_json('/json/state', body, function(ok, data)
+        writes_in_flight = math.max(0, writes_in_flight - 1)
+        callback(ok, data)
+    end)
+end
+
 local function send_write(payload_opts)
+    -- Remember the level this write sets, so a fade sent straight after starts from it.
+    if payload_opts.on == false then
+        known_bri = 0
+    elseif payload_opts.bri then
+        known_bri = payload_opts.bri
+    elseif payload_opts.on == true then
+        known_bri = last_state and last_state.bri or nil   -- WLED turns back on at its last level
+    end
     local body = wled_api.build_write(payload_opts)
-    http_post_json('/json/state', body, function(ok, _)
+    post_state(body, function(ok, _)
         if ok then mark_online_if_was_offline()
         else
             log:warning('write failed: offline_counter=%d', offline_fails)
@@ -276,17 +316,16 @@ local function rate_to_ms(rate)
     return math.floor(n)
 end
 
--- This segment's level as a WLED bri (0 = off) from the last poll; nil before the first poll.
+-- This segment's level as a WLED bri (0 = off); nil before the first reading.
 local function current_bri()
-    if not last_state then return nil end
-    return last_state.on and last_state.bri or 0
+    return known_bri
 end
 
 -- Fade this segment's brightness to target_bri (WLED 0-255; 0 = off) over ms milliseconds.
 -- One WLED write can fade for at most 65.5 s, so longer fades are sent as steps (fade.lua),
 -- timed by fade_timer. A new brightness command or preset stops a fade that is still running.
 local function fade_to(seg, target_bri, ms)
-    fade_timer = cancel_timer(fade_timer)
+    stop_fade()
     local start = current_bri()
     if start == nil and ms > fade_lib.MAX_SINGLE_MS then
         -- No reading of the current level yet, so no line to fade along: fade as long as one
@@ -301,6 +340,7 @@ local function fade_to(seg, target_bri, ms)
         fade_timer = nil
         i = i + 1
         local step = steps[i]
+        fade_expect = { on = step.on, bri = step.bri }
         send_write({ segment_id=seg, on=step.on, bri=step.bri, transition_ms=step.transition_ms })
         local following = steps[i + 1]
         if following then
@@ -327,7 +367,7 @@ function ReceivedFromProxy(idBinding, strCommand, tParams)
         if lvl then
             fade_to_pct(seg, lvl, trans)
         else
-            fade_timer = cancel_timer(fade_timer)
+            stop_fade()
             send_write({ segment_id=seg, on=true, transition_ms=trans })
         end
 
@@ -364,7 +404,7 @@ function ReceivedFromProxy(idBinding, strCommand, tParams)
         send_write({ segment_id=seg, cct=capability.kelvin_to_wled(k), transition_ms=ms })
 
     elseif strCommand == 'GOTO_LAST_LEVEL' then
-        fade_timer = cancel_timer(fade_timer)
+        stop_fade()
         send_write({ segment_id=seg, on=true, transition_ms=trans })
 
     else
@@ -384,9 +424,10 @@ function ExecuteCommand(strCommand, tParams)
         -- The dropdown value is the label "<id>: <name>"; take the leading ID.
         local id = wled_api.parse_preset_id(tParams.PresetID)
         if id then
-            fade_timer = cancel_timer(fade_timer)  -- the preset sets its own level
+            stop_fade()  -- the preset sets its own level
+            known_bri = nil  -- unknown until the next reading
             local body = wled_api.build_preset(id)
-            http_post_json('/json/state', body, function(ok, _)
+            post_state(body, function(ok, _)
                 if ok then mark_online_if_was_offline() end
                 schedule_post_write_reconcile()
             end)
