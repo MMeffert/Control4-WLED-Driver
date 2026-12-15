@@ -293,7 +293,7 @@ local function post_state(body, callback)
     end)
 end
 
-local function send_write(payload_opts)
+local function send_write(payload_opts, on_fail)
     -- Remember the level this write sets, so a fade sent straight after starts from it.
     -- WLED keeps a segment's brightness while it is off and turns it back on at that level.
     if payload_opts.bri then
@@ -309,6 +309,7 @@ local function send_write(payload_opts)
         else
             known = nil   -- the level is unknown until the next reading
             log:warning('write failed: offline_counter=%d', offline_fails)
+            if on_fail then on_fail() end
             -- writes do not themselves push offline count past threshold; leave poll loop to do that
         end
         schedule_post_write_reconcile()
@@ -347,8 +348,12 @@ local function fade_to(seg, target_bri, ms)
         fade_timer = nil
         i = i + 1
         local step = steps[i]
-        fade_expect = { on = step.on, bri = step.bri }
-        send_write({ segment_id=seg, on=step.on, bri=step.bri, transition_ms=step.transition_ms })
+        local expect = { on = step.on, bri = step.bri }
+        fade_expect = expect
+        send_write({ segment_id=seg, on=step.on, bri=step.bri, transition_ms=step.transition_ms }, function()
+            -- WLED may still be at the previous step: don't read that as an outside change.
+            if fade_expect == expect then fade_expect = nil end
+        end)
         local following = steps[i + 1]
         if following then
             fade_timer = C4:SetTimer(following.at_ms - step.at_ms, send_next, false)

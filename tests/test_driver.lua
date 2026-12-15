@@ -382,6 +382,18 @@ function TestDriver:test_change_from_elsewhere_stops_a_long_fade()
     lu.assertTrue(step2.cancelled)
 end
 
+function TestDriver:test_failed_step_write_does_not_end_a_long_fade()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    C4.urlPost = function(_, url, body, headers, cb) cb(1, '', 0, {}, 'timeout') end
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = 0, TIME = 600000 })
+    -- The after-write poll still reads the level from before the failed step.
+    fire(pending(rec, 1000)[1])
+    lu.assertEquals(#pending(rec, 60000), 1)
+end
+
 function TestDriver:test_reading_taken_during_a_write_does_not_stop_a_fade()
     local r = responses()
     local rec = load_driver(base_props('0'), r)
