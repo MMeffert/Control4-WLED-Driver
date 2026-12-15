@@ -15,20 +15,34 @@ function TestWLEDApi:test_build_on_payload_with_brightness_and_transition()
     lu.assertTrue(p:find('"id":0') ~= nil)
     lu.assertTrue(p:find('"on":true') ~= nil)
     lu.assertTrue(p:find('"bri":255') ~= nil)
-    lu.assertTrue(p:find('"transition":5') ~= nil)
+    lu.assertTrue(p:find('"tt":5') ~= nil)
 end
 
 function TestWLEDApi:test_build_cct_payload()
     local p = api.build_write({segment_id=1, cct=127, transition_ms=0})
     lu.assertTrue(p:find('"id":1') ~= nil)
     lu.assertTrue(p:find('"cct":127') ~= nil)
-    lu.assertTrue(p:find('"transition":0') ~= nil)
+    lu.assertTrue(p:find('"tt":0') ~= nil)
 end
 
 function TestWLEDApi:test_build_off_payload()
     local p = api.build_write({segment_id=0, on=false, transition_ms=1000})
     lu.assertTrue(p:find('"on":false') ~= nil)
-    lu.assertTrue(p:find('"transition":10') ~= nil)
+    lu.assertTrue(p:find('"tt":10') ~= nil)
+end
+
+function TestWLEDApi:test_transition_is_one_off_and_capped()
+    -- tt (this write only), never transition (would change WLED's default for presets and the app).
+    local p = api.build_write({segment_id=0, on=true, bri=10, transition_ms=30000})
+    lu.assertStrContains(p, '"tt":300')
+    lu.assertNil(p:find('"transition"'))
+    -- WLED stores the time as 16-bit ms: 10 minutes (6000 units) would wrap to about 10 s.
+    p = api.build_write({segment_id=0, on=true, bri=10, transition_ms=600000})
+    lu.assertStrContains(p, '"tt":655')
+    p = api.build_write({segment_id=0, on=true, bri=10, transition_ms=65599})
+    lu.assertStrContains(p, '"tt":655')
+    p = api.build_write({segment_id=0, on=true, bri=10})
+    lu.assertNil(p:find('"tt"'))
 end
 
 function TestWLEDApi:test_build_preset_payload()

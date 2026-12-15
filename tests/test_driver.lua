@@ -11,7 +11,7 @@ end
 
 -- Fake runtime: every call is recorded; HTTP answers come from `responses` by path.
 local function load_driver(props, responses)
-    local rec = { posts = {}, proxy = {}, props = {}, prop_lists = {} }
+    local rec = { posts = {}, proxy = {}, props = {}, prop_lists = {}, timers = {} }
     Properties = props
     PersistGetValue = function() return nil end
     PersistSetValue = function() end
@@ -22,8 +22,13 @@ local function load_driver(props, responses)
             rec.prop_lists[name] = list
             Properties[name] = value
         end,
-        SetTimer = function() return {} end,
-        KillTimer = function() end,
+        -- Like Director: SetTimer returns a timer object stopped with :Cancel().
+        SetTimer = function(_, ms, fn, rep)
+            local t = { ms = ms, fn = fn, rep = rep, cancelled = false }
+            function t:Cancel() self.cancelled = true end
+            table.insert(rec.timers, t)
+            return t
+        end,
         SendToProxy = function(_, binding, cmd, params, kind)
             table.insert(rec.proxy, { binding = binding, cmd = cmd, params = params, kind = kind })
         end,
@@ -46,6 +51,24 @@ local function proxy_msgs(rec, cmd)
     for _, m in ipairs(rec.proxy) do if m.cmd == cmd then table.insert(out, m) end end
     return out
 end
+
+-- Live one-shot timers of a given length (the fade steps use one-shots; so does the
+-- 1 s after-write poll, which is told apart by its length).
+local function pending(rec, ms)
+    local out = {}
+    for _, t in ipairs(rec.timers) do
+        if not t.rep and not t.cancelled and not t.fired and t.ms == ms then table.insert(out, t) end
+    end
+    return out
+end
+
+local function fire(t)
+    t.fired = true
+    t.fn(t)
+end
+
+local function tt(body) return tonumber(body:match('"tt":(%d+)')) end
+local function bri(body) return tonumber(body:match('"bri":(%d+)')) end
 
 local function base_props(seg)
     return {
@@ -160,7 +183,7 @@ function TestDriver:test_set_color_target_writes_cct()
     local w = rec.posts[1]
     local cct = tonumber(w:match('"cct":(%d+)'))
     lu.assertTrue(cct >= 250, 'expected near-max cct for 6500 K, got ' .. tostring(cct))
-    lu.assertStrContains(w, '"transition":5')
+    lu.assertStrContains(w, '"tt":5')
 end
 
 function TestDriver:test_set_brightness_target_writes_level()
@@ -171,7 +194,7 @@ function TestDriver:test_set_brightness_target_writes_level()
     ReceivedFromProxy(5001, 'SET_BRIGHTNESS_TARGET', { LIGHT_BRIGHTNESS_TARGET = '50', RATE = '1000' })
     lu.assertStrContains(rec.posts[1], '"bri":128')
     lu.assertStrContains(rec.posts[1], '"on":true')
-    lu.assertStrContains(rec.posts[1], '"transition":10')
+    lu.assertStrContains(rec.posts[1], '"tt":10')
     rec.posts = {}
     ReceivedFromProxy(5001, 'SET_BRIGHTNESS_TARGET', { LIGHT_BRIGHTNESS_TARGET = '0' })
     lu.assertStrContains(rec.posts[1], '"on":false')
@@ -235,4 +258,93 @@ function TestDriver:test_first_install_unreachable_offers_numbers()
     OnDriverLateInit()
     lu.assertEquals(Properties['Segment'], '0')
     lu.assertStrContains(rec.prop_lists['Segment'], '15')
+end
+
+function TestDriver:test_ramp_to_level_uses_time_in_ms()
+    -- Programming's "Ramp to level" sends TIME in milliseconds; it used to be read as zero.
+    local rec = load_driver(base_props('0'), responses())
+    OnDriverInit()
+    OnDriverLateInit()
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '50', TIME = '30000' })
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(tt(rec.posts[1]), 300)
+    lu.assertEquals(bri(rec.posts[1]), 128)
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '4000' })
+    lu.assertStrContains(rec.posts[1], '"on":false')
+    lu.assertEquals(tt(rec.posts[1]), 40)
+end
+
+function TestDriver:test_brightness_target_without_supports_target_reads_time()
+    local rec = load_driver(base_props('0'), responses())
+    OnDriverInit()
+    OnDriverLateInit()
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'SET_BRIGHTNESS_TARGET', { LEVEL = '20', TIME = '2500' })
+    lu.assertEquals(tt(rec.posts[1]), 25)
+    lu.assertEquals(bri(rec.posts[1]), 51)
+end
+
+function TestDriver:test_long_fade_is_sent_in_steps()
+    -- Segment 0 is on at bri 255. A 10-minute fade to off: ten 60 s steps along a line.
+    local rec = load_driver(base_props('0'), responses())
+    OnDriverInit()
+    OnDriverLateInit()
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'SET_BRIGHTNESS_TARGET', { LIGHT_BRIGHTNESS_TARGET = '0', RATE = '600000' })
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 230)
+    lu.assertEquals(tt(rec.posts[1]), 600)
+    lu.assertStrContains(rec.posts[1], '"on":true')
+    for i = 2, 10 do
+        local next_step = pending(rec, 60000)
+        lu.assertEquals(#next_step, 1, 'step ' .. i)
+        fire(next_step[1])
+        lu.assertEquals(#rec.posts, i)
+        lu.assertEquals(tt(rec.posts[i]), 600)
+    end
+    lu.assertEquals(bri(rec.posts[5]), 128)
+    lu.assertStrContains(rec.posts[10], '"on":false')
+    lu.assertEquals(#pending(rec, 60000), 0)   -- nothing left to send
+end
+
+function TestDriver:test_new_command_stops_a_long_fade()
+    local rec = load_driver(base_props('0'), responses())
+    OnDriverInit()
+    OnDriverLateInit()
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '600000' })
+    local step2 = pending(rec, 60000)[1]
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '80' })
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertTrue(step2.cancelled)
+    lu.assertEquals(#pending(rec, 60000), 0)
+    -- A preset also stops it.
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '600000' })
+    local again = pending(rec, 60000)[1]
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    lu.assertTrue(again.cancelled)
+end
+
+function TestDriver:test_long_fade_before_first_reading_is_one_write()
+    -- WLED not answered yet: no start level, so one write fading as long as WLED allows.
+    local rec = load_driver(base_props('0'), {})
+    OnDriverInit()
+    OnDriverLateInit()
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '600000' })
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(tt(rec.posts[1]), 655)
+    lu.assertEquals(bri(rec.posts[1]), 255)
+    lu.assertEquals(#pending(rec, 60000), 0)
+end
+
+function TestDriver:test_after_write_poll_replaces_the_previous_one()
+    local rec = load_driver(base_props('0'), responses())
+    OnDriverInit()
+    OnDriverLateInit()
+    ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '10' })
+    ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '20' })
+    lu.assertEquals(#pending(rec, 1000), 1)
 end

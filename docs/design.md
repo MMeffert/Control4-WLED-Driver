@@ -187,13 +187,17 @@ pct      = math.floor(wled_bri * 100 / 255 + 0.5)
 
 | C4 Command | Params | WLED HTTP call | Notes |
 |------------|--------|----------------|-------|
-| `ON` | `LEVEL` (0-100 optional), `RATE` (ms) | `POST /json/state {seg:[{id:N, on:true, bri:B}], transition:R/100}` | If `LEVEL` omitted, WLED restores last-known `bri`. |
-| `OFF` | `RATE` (ms) | `POST /json/state {seg:[{id:N, on:false}], transition:R/100}` | |
-| `SET_LEVEL` | `LEVEL` (0-100), `RATE` (ms) | `POST /json/state {seg:[{id:N, on:true, bri:B}], transition:R/100}` | `LEVEL=0` → `on:false`. |
-| `SET_BRIGHTNESS_TARGET` | `LIGHT_BRIGHTNESS_TARGET` (0-100), `RATE` (ms) | Same as `SET_LEVEL` | Sent instead of `SET_LEVEL` when `supports_target` is on or the light has color. |
-| `SET_COLOR_TARGET` | `LIGHT_COLOR_TARGET_X`, `LIGHT_COLOR_TARGET_Y` (CIE 1931), `LIGHT_COLOR_TARGET_RATE` (ms) | `POST /json/state {seg:[{id:N, cct:C}], transition:R/100}` | x/y converted to Kelvin (`C4:ColorXYtoCCT`, pure fallback in `capability.lua`). CCT instances only; brightness instances log and ignore. |
-| `RAMP_TO_LEVEL` | `LEVEL`, `TIME_PERIOD_IN_SECONDS` | Same as `SET_LEVEL` with `transition:T*10` | Explicit ramp. |
+| `ON` | `LEVEL` (0-100 optional), `RATE` (ms) | `POST /json/state {seg:[{id:N, on:true, bri:B}], tt:R/100}` | If `LEVEL` omitted, WLED restores last-known `bri`. |
+| `OFF` | `RATE` (ms) | `POST /json/state {seg:[{id:N, on:false}], tt:R/100}` | |
+| `SET_LEVEL` | `LEVEL` (0-100), `RATE` (ms) | `POST /json/state {seg:[{id:N, on:true, bri:B}], tt:R/100}` | `LEVEL=0` → `on:false`. |
+| `SET_BRIGHTNESS_TARGET` | `LIGHT_BRIGHTNESS_TARGET` (0-100), `RATE` (ms); `LEVEL`, `TIME` (ms) without `supports_target` | Same as `SET_LEVEL` | Sent instead of `SET_LEVEL` when `supports_target` is on or the light has color. |
+| `SET_COLOR_TARGET` | `LIGHT_COLOR_TARGET_X`, `LIGHT_COLOR_TARGET_Y` (CIE 1931), `LIGHT_COLOR_TARGET_RATE` (ms) | `POST /json/state {seg:[{id:N, cct:C}], tt:R/100}` | x/y converted to Kelvin (`C4:ColorXYtoCCT`, pure fallback in `capability.lua`). CCT instances only; brightness instances log and ignore. |
+| `RAMP_TO_LEVEL` | `LEVEL`, `TIME` (ms) | Same as `SET_LEVEL` with `tt:T/100` | Explicit ramp (programming's "Ramp to level"). |
 | `GOTO_LAST_LEVEL` | (none) | `POST /json/state {seg:[{id:N, on:true}]}` | No explicit `bri`; WLED restores. |
+
+`tt` is WLED's one-off transition (100 ms units). WLED keeps it as a 16-bit millisecond count, so it is capped at
+655 (65.5 s); a longer brightness fade is sent as steps of up to 60 s along a straight line from the last polled level
+(`src/lib/fade.lua`), and any new brightness command or preset stops it.
 
 ### Custom driver actions (in Composer Programming)
 
