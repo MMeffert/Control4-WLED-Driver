@@ -201,9 +201,9 @@ the driver set or read (`src/lib/fade.lua`), each fading 1 s less than the gap t
 change that arrives mid-fade when the running fade ends). A new brightness command or preset stops it, and so does a
 poll, taken with no write in flight, that shows a level other than the step's. The start level is the last one the
 driver wrote or read from such a poll; it is forgotten after a preset, a failed write or an IP or segment change. A long
-fade with no known start first reads `GET /json/state`, half a second later (WLED applies a preset in its main loop,
-after answering) and once no write is in flight, such as the preset itself (up to 20 tries, 500 ms apart); only if no
-level can be had is it sent as one 65.5 s write.
+fade with no known start first reads `GET /json/state`, once no write is in flight and none has been answered for half
+a second (WLED applies a preset in its main loop, after answering). A wait or a failed reading is tried again, up to
+20 tries 500 ms apart; only if no level can be had is it sent as one 65.5 s write.
 
 ### Custom driver actions (in Composer Programming)
 
