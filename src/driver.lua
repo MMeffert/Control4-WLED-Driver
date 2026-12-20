@@ -19,12 +19,13 @@ local fade_gen         = 0     -- bumped by stop_fade, so a start-level reading 
 local known            = nil   -- latest known { on, bri } of the segment, from our writes and polls
 local write_seq        = 0     -- bumped on every write, so a poll can tell a write happened meanwhile
 local writes_in_flight = 0
-local writes_answered  = 0     -- bumped when a write is answered, so a reading can wait for WLED to apply it
+local settle_timer     = nil   -- runs for WRITE_SETTLE_MS after each write is answered
 local offline_fails    = 0
 local OFFLINE_THRESHOLD = 3
 local POLL_INTERVAL_MS  = 10 * 1000
 local PRESET_REFRESH_MS = 5 * 60 * 1000
 local POST_WRITE_DELAY_MS = 1000
+local WRITE_SETTLE_MS     = 400   -- WLED applies a preset in its main loop, just after answering
 local FADE_READ_DELAY_MS  = 500   -- wait before each try to read a long fade's start level
 local FADE_READ_TRIES     = 20    -- so up to 10 s for a preset write to be answered
 local LIGHT_PROXY = 5001
@@ -37,6 +38,12 @@ local preset_labels = {}   -- "<id>: <name>" entries for the Activate Preset dro
 local function cancel_timer(t)
     if t and t.Cancel then t:Cancel() end
     return nil
+end
+
+-- True when no write is in flight and the last one was answered at least WRITE_SETTLE_MS ago,
+-- so a reading taken now shows what the writes did (a preset is applied after its answer).
+local function settled()
+    return writes_in_flight == 0 and settle_timer == nil
 end
 
 local function stop_fade()
@@ -173,7 +180,7 @@ end
 
 local function poll_once(force_full_sync)
     -- A reading shows WLED's settled state only if no write of ours was in flight or sent meanwhile.
-    local seq, quiet = write_seq, writes_in_flight == 0
+    local seq, quiet = write_seq, settled()
     http_get('/json/state', function(ok, body)
         set_prop('Last Poll', os.date('%H:%M:%S') .. (ok and ' OK' or ' failed'))
         if not ok then
@@ -277,6 +284,7 @@ function OnDriverDestroyed()
     poll_timer        = cancel_timer(poll_timer)
     preset_timer      = cancel_timer(preset_timer)
     after_write_timer = cancel_timer(after_write_timer)
+    settle_timer      = cancel_timer(settle_timer)
     stop_fade()
 end
 
@@ -294,7 +302,8 @@ local function post_state(body, callback)
     writes_in_flight = writes_in_flight + 1
     http_post_json('/json/state', body, function(ok, data)
         writes_in_flight = math.max(0, writes_in_flight - 1)
-        writes_answered = writes_answered + 1
+        settle_timer = cancel_timer(settle_timer)
+        settle_timer = C4:SetTimer(WRITE_SETTLE_MS, function() settle_timer = nil end, false)
         callback(ok, data)
     end)
 end
@@ -336,13 +345,11 @@ local function current_bri()
 end
 
 -- Read the segment's level for a long fade that has no start level (a preset was just fired, a
--- write failed, the driver just started). A try reads only once no write is in flight and none
--- was answered during the FADE_READ_DELAY_MS it waited, so WLED has had that long to apply a
--- preset (it does so in its main loop, after answering); otherwise, or if the reading fails, it
--- tries again. callback(bri) gets nil if no level could be had after FADE_READ_TRIES tries.
+-- write failed, the driver just started). Each try waits FADE_READ_DELAY_MS and reads only when
+-- settled(), so WLED has applied a preset first; otherwise, or if the reading fails, it tries
+-- again. After FADE_READ_TRIES tries callback(bri) gets the level a settled poll found, or nil.
 -- Pending tries use fade_timer and gen, so stop_fade (a newer command) drops them.
 local function read_start_bri(gen, tries, callback)
-    local answered = writes_answered
     fade_timer = C4:SetTimer(FADE_READ_DELAY_MS, function()
         fade_timer = nil
         if gen ~= fade_gen then return end
@@ -350,15 +357,14 @@ local function read_start_bri(gen, tries, callback)
             if tries <= 1 then callback(current_bri()) ; return end
             read_start_bri(gen, tries - 1, callback)
         end
-        if current_bri() ~= nil then callback(current_bri()) ; return end   -- a poll read it meanwhile
-        if writes_in_flight > 0 or writes_answered ~= answered then retry() ; return end
+        if not settled() then retry() ; return end
         local seq = write_seq
         http_get('/json/state', function(ok, body)
             if gen ~= fade_gen then return end
             local wled = ok and wled_api.parse_state(body)
             local seg_state = wled and state_lib.extract_segment(wled, segment_id_int())
             if not seg_state then retry() ; return end   -- no usable answer: try again
-            if seq ~= write_seq or writes_in_flight > 0 or writes_answered ~= answered then retry() ; return end
+            if seq ~= write_seq or writes_in_flight > 0 then retry() ; return end
             known = { on = seg_state.on, bri = seg_state.bri }
             callback(current_bri())
         end)

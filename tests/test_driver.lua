@@ -67,9 +67,15 @@ local function fire(t)
     t.fn(t)
 end
 
+-- Let the 400 ms after the last write answer pass, so readings are trusted again.
+local function quiet_period(rec)
+    for _, t in ipairs(pending(rec, 400)) do fire(t) end
+end
+
 -- Run the start-level reading of a long fade with no known start (one 500 ms try at a time).
 local function settle(rec)
     for _ = 1, 30 do
+        quiet_period(rec)
         local t = pending(rec, 500)[1]
         if not t then return end
         fire(t)
@@ -382,6 +388,7 @@ function TestDriver:test_change_from_elsewhere_stops_a_long_fade()
     local step2 = pending(rec, 60000)[1]
     -- The after-write reading matches the step: the fade carries on.
     r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":true,"bri":230,"cct":127}]}'
+    quiet_period(rec)
     fire(pending(rec, 1000)[1])
     lu.assertFalse(step2.cancelled)
     -- A preset from another instance (or the WLED app) sets segment 0 to 40: the fade stops.
@@ -478,6 +485,7 @@ function TestDriver:test_level_from_a_poll_is_used_when_the_reading_fails()
     ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '120000' })
     -- The after-preset poll reads bri 200; then WLED stops answering.
     r['/json/state'] = '{"on":true,"bri":255,"seg":[{"id":0,"on":true,"bri":200,"cct":127}]}'
+    quiet_period(rec)
     fire(pending(rec, 1000)[1])
     r['/json/state'] = nil
     settle(rec)
@@ -572,12 +580,40 @@ function TestDriver:test_reading_waits_after_the_preset_is_answered()
     lu.assertEquals(#rec.posts, 0)
     -- WLED has applied the preset (bri 25) by the next try.
     r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":true,"bri":25,"cct":127}]}'
+    quiet_period(rec)
     fire(pending(rec, 500)[1])
     lu.assertEquals(gets, 1)
     lu.assertEquals(#rec.posts, 1)
     lu.assertEquals(bri(rec.posts[1]), 48)    -- a tenth of the way from 25 to 255
     lu.assertEquals(tt(rec.posts[1]), 590)
     lu.assertEquals(#pending(rec, 60000), 1)
+end
+
+function TestDriver:test_poll_just_after_the_preset_answer_is_not_trusted()
+    -- A regular poll goes out just after the preset is answered and still sees the old level
+    -- (255, the ramp target). The ramp must not start from it: that made one 65.5 s write.
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    local held = hold_posts(rec)
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    C4.urlPost = function(_, url, body, headers, cb) table.insert(rec.posts, body); cb(1, '{"success":true}', 200, {}, nil) end
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '600000' })
+    held[1].cb(1, '{"success":true}', 200, {}, nil)   -- the preset is answered
+    local poll_tick = rec.timers[1]                   -- the repeating 10 s poll, right after
+    lu.assertTrue(poll_tick.rep)
+    poll_tick.fn(poll_tick)                           -- reads the old level, 255
+    -- WLED applies the preset (bri 25); the quiet period passes and the next try reads it.
+    r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":true,"bri":25,"cct":127}]}'
+    settle(rec)
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 48)    -- a tenth of the way from 25 to 255
+    lu.assertEquals(tt(rec.posts[1]), 590)
+    for _ = 2, 10 do fire(pending(rec, 60000)[1]) end
+    lu.assertEquals(#rec.posts, 10)
+    lu.assertEquals(bri(rec.posts[10]), 255)
 end
 
 function TestDriver:test_a_failed_reading_is_tried_again()
@@ -589,6 +625,7 @@ function TestDriver:test_a_failed_reading_is_tried_again()
     rec.posts = {}
     ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '120000' })
     r['/json/state'] = nil                    -- one reading fails
+    quiet_period(rec)
     fire(pending(rec, 500)[1])
     lu.assertEquals(#rec.posts, 0)
     lu.assertEquals(#pending(rec, 500), 1)    -- tried again, not cut short
@@ -646,6 +683,7 @@ function TestDriver:test_new_command_while_the_reading_is_out_drops_the_old_ramp
     C4.urlGet = function(_, url, cb) table.insert(gets, cb) end
     rec.posts = {}
     ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '600000' })
+    quiet_period(rec)
     fire(pending(rec, 500)[1])
     lu.assertEquals(#gets, 1)                 -- the reading is on its way
     ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '30' })
