@@ -63,7 +63,8 @@ Fades: every command's fade time is sent to WLED as `tt` (this write only, in 10
 change WLED's own default transition. One WLED write can fade for at most 65.5 seconds, so a longer brightness fade
 (up to 24 hours, declared to the proxy as `brightness_rate_max`) is sent as a series of writes about a minute apart,
 each fading to the next point on a straight line from the current level (the last level the driver set or read) to
-the target. Each step stops fading one second before the next is sent, because WLED 0.15 finishes a change that
+the target. When that level is not known, as right after a preset, the driver reads it from WLED before the first
+step. Each step stops fading one second before the next is sent, because WLED 0.15 finishes a change that
 arrives during a running fade when that fade was due to end. A fade to off puts back the starting level as it turns
 off, so the next "on" returns to it. A new brightness command or preset on the same instance stops a stepped fade,
 and so does a reading that shows the light was changed elsewhere (a preset from another instance, the WLED app).

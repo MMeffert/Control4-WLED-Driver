@@ -15,6 +15,9 @@ All notable changes to this project will be documented in this file. Format: [Ke
   the proxy no longer caps brightness fades at 65.5 seconds, and `color_rate_min`/`color_rate_max`/
   `color_rate_behavior` for color-temperature fades. A new brightness command or preset, or a change made
   elsewhere, stops a stepped fade; a stepped fade to off keeps the starting level for the next "on".
+- A long fade sent straight after a preset (or a failed write, or at start-up) lasts the time set. The driver
+  did not know the light's level yet and cut the fade to one 65.5-second write; it now reads the level from WLED
+  first.
 - Fade times are sent as WLED's one-off `tt`, so a fade from Control4 no longer changes WLED's default transition
   used by presets and the WLED app.
 - Timers are stopped with `:Cancel()`, as `C4:SetTimer` requires; `C4:KillTimer` did not stop them.

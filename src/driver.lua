@@ -15,6 +15,7 @@ local preset_timer     = nil
 local after_write_timer = nil
 local fade_timer       = nil   -- next step of a fade longer than WLED can do in one write
 local fade_expect      = nil   -- { on, bri } the running stepped fade last set
+local fade_gen         = 0     -- bumped by stop_fade, so a start-level reading for an old fade is dropped
 local known            = nil   -- latest known { on, bri } of the segment, from our writes and polls
 local write_seq        = 0     -- bumped on every write, so a poll can tell a write happened meanwhile
 local writes_in_flight = 0
@@ -23,6 +24,8 @@ local OFFLINE_THRESHOLD = 3
 local POLL_INTERVAL_MS  = 10 * 1000
 local PRESET_REFRESH_MS = 5 * 60 * 1000
 local POST_WRITE_DELAY_MS = 1000
+local FADE_READ_DELAY_MS  = 500   -- wait before each try to read a long fade's start level
+local FADE_READ_TRIES     = 20    -- so up to 10 s for a preset write to be answered
 local LIGHT_PROXY = 5001
 local current_cap = 'CCT'
 local preset_labels = {}   -- "<id>: <name>" entries for the Activate Preset dropdown
@@ -38,6 +41,7 @@ end
 local function stop_fade()
     fade_timer = cancel_timer(fade_timer)
     fade_expect = nil
+    fade_gen = fade_gen + 1
 end
 
 -- ---------- property convenience ----------
@@ -329,37 +333,77 @@ local function current_bri()
     return 0
 end
 
+-- Read the segment's level for a long fade that has no start level (a preset was just fired, a
+-- write failed, the driver just started). Each try waits FADE_READ_DELAY_MS first, so WLED has
+-- applied a preset (it does so in its main loop, after answering), and skips while a write such
+-- as the preset itself is still in flight. callback(bri) gets nil if no level could be had.
+-- Pending tries use fade_timer and gen, so stop_fade (a newer command) drops them.
+local function read_start_bri(gen, tries, callback)
+    fade_timer = C4:SetTimer(FADE_READ_DELAY_MS, function()
+        fade_timer = nil
+        if gen ~= fade_gen then return end
+        local function retry()
+            if tries <= 1 then callback(current_bri()) ; return end
+            read_start_bri(gen, tries - 1, callback)
+        end
+        if current_bri() ~= nil then callback(current_bri()) ; return end   -- a poll read it meanwhile
+        if writes_in_flight > 0 then retry() ; return end
+        local seq = write_seq
+        http_get('/json/state', function(ok, body)
+            if gen ~= fade_gen then return end
+            local wled = ok and wled_api.parse_state(body)
+            local seg_state = wled and state_lib.extract_segment(wled, segment_id_int())
+            if not seg_state then callback(current_bri()) ; return end   -- WLED not answering
+            if seq ~= write_seq or writes_in_flight > 0 then retry() ; return end
+            known = { on = seg_state.on, bri = seg_state.bri }
+            callback(current_bri())
+        end)
+    end, false)
+end
+
 -- Fade this segment's brightness to target_bri (WLED 0-255; 0 = off) over ms milliseconds.
 -- One WLED write can fade for at most 65.5 s, so longer fades are sent as steps (fade.lua),
 -- timed by fade_timer. A new brightness command or preset stops a fade that is still running.
 local function fade_to(seg, target_bri, ms)
     stop_fade()
+    local gen = fade_gen
+
+    local function run(start)
+        if gen ~= fade_gen then return end
+        if start == nil and ms > fade_lib.MAX_SINGLE_MS then
+            -- The current level could not be read, so no line to fade along: fade as long as
+            -- one write allows.
+            log:warning('fade of %d ms shortened to %d ms: current level not known', ms, fade_lib.MAX_SINGLE_MS)
+            ms = fade_lib.MAX_SINGLE_MS
+        end
+        local steps = fade_lib.plan(start or target_bri, target_bri, ms)
+        if #steps > 1 then log:info('fade of %d ms sent as %d steps', ms, #steps) end
+        local i = 0
+        local function send_next()
+            fade_timer = nil
+            i = i + 1
+            local step = steps[i]
+            local expect = { on = step.on, bri = step.bri }
+            fade_expect = expect
+            send_write({ segment_id=seg, on=step.on, bri=step.bri, transition_ms=step.transition_ms }, function()
+                -- WLED may still be at the previous step: don't read that as an outside change.
+                if fade_expect == expect then fade_expect = nil end
+            end)
+            local following = steps[i + 1]
+            if following then
+                fade_timer = C4:SetTimer(following.at_ms - step.at_ms, send_next, false)
+            end
+        end
+        send_next()
+    end
+
     local start = current_bri()
     if start == nil and ms > fade_lib.MAX_SINGLE_MS then
-        -- No reading of the current level yet, so no line to fade along: fade as long as one
-        -- write allows.
-        log:warning('fade of %d ms shortened to %d ms: current level not known yet', ms, fade_lib.MAX_SINGLE_MS)
-        ms = fade_lib.MAX_SINGLE_MS
+        -- A long fade needs its start level to fade along a line: read it first.
+        read_start_bri(gen, FADE_READ_TRIES, run)
+    else
+        run(start)
     end
-    local steps = fade_lib.plan(start or target_bri, target_bri, ms)
-    if #steps > 1 then log:info('fade of %d ms sent as %d steps', ms, #steps) end
-    local i = 0
-    local function send_next()
-        fade_timer = nil
-        i = i + 1
-        local step = steps[i]
-        local expect = { on = step.on, bri = step.bri }
-        fade_expect = expect
-        send_write({ segment_id=seg, on=step.on, bri=step.bri, transition_ms=step.transition_ms }, function()
-            -- WLED may still be at the previous step: don't read that as an outside change.
-            if fade_expect == expect then fade_expect = nil end
-        end)
-        local following = steps[i + 1]
-        if following then
-            fade_timer = C4:SetTimer(following.at_ms - step.at_ms, send_next, false)
-        end
-    end
-    send_next()
 end
 
 -- LEVEL is a percentage; 0 or less turns the segment off.
