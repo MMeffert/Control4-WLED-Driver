@@ -67,6 +67,21 @@ local function fire(t)
     t.fn(t)
 end
 
+-- Let the 400 ms after the last write answer pass, so readings are trusted again.
+local function quiet_period(rec)
+    for _, t in ipairs(pending(rec, 400)) do fire(t) end
+end
+
+-- Run the start-level reading of a long fade with no known start (one 500 ms try at a time).
+local function settle(rec)
+    for _ = 1, 30 do
+        quiet_period(rec)
+        local t = pending(rec, 500)[1]
+        if not t then return end
+        fire(t)
+    end
+end
+
 local function tt(body) return tonumber(body:match('"tt":(%d+)')) end
 local function bri(body) return tonumber(body:match('"bri":(%d+)')) end
 
@@ -336,6 +351,7 @@ function TestDriver:test_long_fade_before_first_reading_is_one_write()
     OnDriverLateInit()
     rec.posts = {}
     ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '600000' })
+    settle(rec)
     lu.assertEquals(#rec.posts, 1)
     lu.assertEquals(tt(rec.posts[1]), 655)
     lu.assertEquals(bri(rec.posts[1]), 255)
@@ -372,6 +388,7 @@ function TestDriver:test_change_from_elsewhere_stops_a_long_fade()
     local step2 = pending(rec, 60000)[1]
     -- The after-write reading matches the step: the fade carries on.
     r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":true,"bri":230,"cct":127}]}'
+    quiet_period(rec)
     fire(pending(rec, 1000)[1])
     lu.assertFalse(step2.cancelled)
     -- A preset from another instance (or the WLED app) sets segment 0 to 40: the fade stops.
@@ -425,17 +442,56 @@ function TestDriver:test_on_without_level_keeps_the_level_just_set()
 end
 
 function TestDriver:test_failed_write_forgets_the_level()
-    local rec = load_driver(base_props('0'), responses())
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
     OnDriverInit()
     OnDriverLateInit()
     C4.urlPost = function(_, url, body, headers, cb) table.insert(rec.posts, body); cb(1, '', 503, {}, nil) end
     ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '10' })
     rec.posts = {}
-    -- Level unknown, so no line to fade along: one write, as long as WLED allows.
+    -- Level unknown after the failed write: the ramp reads it (255) rather than assume 10%.
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '20', TIME = '120000' })   -- to bri 51
+    lu.assertEquals(#rec.posts, 0)
+    settle(rec)
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 153)   -- halfway from 255 to 51
+    lu.assertEquals(tt(rec.posts[1]), 590)
+    lu.assertEquals(#pending(rec, 60000), 1)
+end
+
+function TestDriver:test_long_fade_shortened_when_level_cannot_be_read()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    C4.urlPost = function(_, url, body, headers, cb) table.insert(rec.posts, body); cb(1, '', 503, {}, nil) end
+    ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '10' })
+    r['/json/state'] = nil                    -- WLED stops answering
+    rec.posts = {}
     ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '20', TIME = '120000' })
+    settle(rec)
     lu.assertEquals(#rec.posts, 1)
     lu.assertEquals(bri(rec.posts[1]), 51)
     lu.assertEquals(tt(rec.posts[1]), 655)
+end
+
+function TestDriver:test_level_from_a_poll_is_used_when_the_reading_fails()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '120000' })
+    -- The after-preset poll reads bri 200; then WLED stops answering.
+    r['/json/state'] = '{"on":true,"bri":255,"seg":[{"id":0,"on":true,"bri":200,"cct":127}]}'
+    quiet_period(rec)
+    fire(pending(rec, 1000)[1])
+    r['/json/state'] = nil
+    settle(rec)
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 100)   -- halfway from 200 to off
+    lu.assertEquals(tt(rec.posts[1]), 590)
 end
 
 function TestDriver:test_ip_change_forgets_the_old_controller()
@@ -444,13 +500,212 @@ function TestDriver:test_ip_change_forgets_the_old_controller()
     OnDriverInit()
     OnDriverLateInit()
     -- Hold the GET answers so the new controller has not been read yet.
-    C4.urlGet = function() end
+    local gets = {}
+    C4.urlGet = function(_, url, cb) table.insert(gets, { url = url, cb = cb }) end
     Properties['Controller IP Address'] = '10.0.0.6'
     OnPropertyChanged('Controller IP Address')
     rec.posts = {}
+    gets = {}
     -- The old controller was at 100%; that must not be the start of a fade on the new one.
     ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '120000' })
+    settle(rec)
+    lu.assertEquals(#rec.posts, 0)            -- the new controller's level is read first
+    lu.assertEquals(#gets, 1)
+    lu.assertStrContains(gets[1].url, '10.0.0.6/json/state')
+    gets[1].cb(1, '{"on":true,"seg":[{"id":0,"on":true,"bri":100,"cct":127}]}', 200, {}, nil)
     lu.assertEquals(#rec.posts, 1)
-    lu.assertStrContains(rec.posts[1], '"on":false')
+    lu.assertEquals(bri(rec.posts[1]), 50)    -- halfway from the new controller's 100 to off
+    lu.assertEquals(tt(rec.posts[1]), 590)
+end
+
+-- Holds every POST answer: returns a list of { body, cb } and installs the fake.
+local function hold_posts(rec)
+    local held = {}
+    C4.urlPost = function(_, url, body, headers, cb)
+        table.insert(rec.posts, body)
+        table.insert(held, { body = body, cb = cb })
+    end
+    return held
+end
+
+function TestDriver:test_long_ramp_straight_after_a_preset_lasts_the_time_set()
+    -- A 10-minute ramp sent while the preset write is still on its way used to be cut to 65.5 s.
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    local held = hold_posts(rec)
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '600000' })
+    fire(pending(rec, 500)[1])
+    fire(pending(rec, 500)[1])                -- preset still not answered: nothing sent yet
+    lu.assertEquals(#rec.posts, 0)
+    -- The preset lands at segment bri 25; the next try reads it.
+    C4.urlPost = function(_, url, body, headers, cb) table.insert(rec.posts, body); cb(1, '{"success":true}', 200, {}, nil) end
+    held[1].cb(1, '{"success":true}', 200, {}, nil)
+    r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":true,"bri":25,"cct":127}]}'
+    settle(rec)
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 48)    -- a tenth of the way from 25 to 255
+    lu.assertEquals(tt(rec.posts[1]), 590)
+    for i = 2, 10 do
+        local next_step = pending(rec, 60000)
+        lu.assertEquals(#next_step, 1, 'step ' .. i)
+        fire(next_step[1])
+    end
+    lu.assertEquals(#rec.posts, 10)
+    lu.assertEquals(bri(rec.posts[10]), 255)
+    lu.assertEquals(#pending(rec, 60000), 0)
+end
+
+function TestDriver:test_reading_waits_after_the_preset_is_answered()
+    -- The preset is answered just before a try is due: WLED may not have applied it yet, so that
+    -- try must not read. The old level (255) equals the ramp target, which would make one write.
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    local held = hold_posts(rec)
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    local gets = 0
+    local real_get = C4.urlGet
+    C4.urlGet = function(...) gets = gets + 1; return real_get(...) end
+    C4.urlPost = function(_, url, body, headers, cb) table.insert(rec.posts, body); cb(1, '{"success":true}', 200, {}, nil) end
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '600000' })
+    held[1].cb(1, '{"success":true}', 200, {}, nil)   -- answered just before the try
+    fire(pending(rec, 500)[1])
+    lu.assertEquals(gets, 0)                  -- no reading yet: a fresh half-second wait
+    lu.assertEquals(#rec.posts, 0)
+    -- WLED has applied the preset (bri 25) by the next try.
+    r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":true,"bri":25,"cct":127}]}'
+    quiet_period(rec)
+    fire(pending(rec, 500)[1])
+    lu.assertEquals(gets, 1)
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 48)    -- a tenth of the way from 25 to 255
+    lu.assertEquals(tt(rec.posts[1]), 590)
+    lu.assertEquals(#pending(rec, 60000), 1)
+end
+
+function TestDriver:test_poll_just_after_the_preset_answer_is_not_trusted()
+    -- A regular poll goes out just after the preset is answered and still sees the old level
+    -- (255, the ramp target). The ramp must not start from it: that made one 65.5 s write.
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    local held = hold_posts(rec)
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    C4.urlPost = function(_, url, body, headers, cb) table.insert(rec.posts, body); cb(1, '{"success":true}', 200, {}, nil) end
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '600000' })
+    held[1].cb(1, '{"success":true}', 200, {}, nil)   -- the preset is answered
+    local poll_tick = rec.timers[1]                   -- the repeating 10 s poll, right after
+    lu.assertTrue(poll_tick.rep)
+    poll_tick.fn(poll_tick)                           -- reads the old level, 255
+    -- WLED applies the preset (bri 25); the quiet period passes and the next try reads it.
+    r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":true,"bri":25,"cct":127}]}'
+    settle(rec)
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 48)    -- a tenth of the way from 25 to 255
+    lu.assertEquals(tt(rec.posts[1]), 590)
+    for _ = 2, 10 do fire(pending(rec, 60000)[1]) end
+    lu.assertEquals(#rec.posts, 10)
+    lu.assertEquals(bri(rec.posts[10]), 255)
+end
+
+function TestDriver:test_a_failed_reading_is_tried_again()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '0', TIME = '120000' })
+    r['/json/state'] = nil                    -- one reading fails
+    quiet_period(rec)
+    fire(pending(rec, 500)[1])
+    lu.assertEquals(#rec.posts, 0)
+    lu.assertEquals(#pending(rec, 500), 1)    -- tried again, not cut short
+    r['/json/state'] = '{"on":true,"bri":255,"seg":[{"id":0,"on":true,"bri":200,"cct":127}]}'
+    fire(pending(rec, 500)[1])
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 100)   -- halfway from 200 to off
+    lu.assertEquals(tt(rec.posts[1]), 590)
+end
+
+function TestDriver:test_ramp_after_preset_reads_level_when_preset_already_landed()
+    -- Preset answered, after-write poll not yet run: the ramp reads the level itself.
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    r['/json/state'] = '{"on":true,"bri":200,"seg":[{"id":0,"on":false,"bri":128,"cct":127}]}'
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '300000' })   -- from off
+    settle(rec)
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 51)    -- a fifth of the way from off to 255
+    lu.assertEquals(tt(rec.posts[1]), 590)
+end
+
+function TestDriver:test_new_command_while_reading_drops_the_old_ramp()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    -- The new command arrives while the preset is in flight and the reading is waiting.
+    local held = hold_posts(rec)
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '600000' })
+    local try = pending(rec, 500)[1]
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '30' })
+    lu.assertTrue(try.cancelled)
+    held[1].cb(1, '{"success":true}', 200, {}, nil)   -- the preset
+    held[2].cb(1, '{"success":true}', 200, {}, nil)   -- the 30%
+    lu.assertEquals(#rec.posts, 1)
+    lu.assertEquals(bri(rec.posts[1]), 77)
+    lu.assertEquals(#pending(rec, 500), 0)
+    lu.assertEquals(#pending(rec, 60000), 0)
+end
+
+function TestDriver:test_new_command_while_the_reading_is_out_drops_the_old_ramp()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    local gets = {}
+    C4.urlGet = function(_, url, cb) table.insert(gets, cb) end
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '600000' })
+    quiet_period(rec)
+    fire(pending(rec, 500)[1])
+    lu.assertEquals(#gets, 1)                 -- the reading is on its way
+    ReceivedFromProxy(5001, 'SET_LEVEL', { LEVEL = '30' })
+    gets[1](1, '{"on":true,"seg":[{"id":0,"on":true,"bri":25,"cct":127}]}', 200, {}, nil)
+    lu.assertEquals(#rec.posts, 1)            -- only the 30%; the ramp never starts
+    lu.assertEquals(bri(rec.posts[1]), 77)
+    lu.assertEquals(#pending(rec, 60000), 0)
+end
+
+function TestDriver:test_reading_gives_up_when_writes_never_finish()
+    local r = responses()
+    local rec = load_driver(base_props('0'), r)
+    OnDriverInit()
+    OnDriverLateInit()
+    hold_posts(rec)                           -- never answered
+    ExecuteCommand('Activate Preset', { PresetID = '1: Warm' })
+    rec.posts = {}
+    ReceivedFromProxy(5001, 'RAMP_TO_LEVEL', { LEVEL = '100', TIME = '600000' })
+    for _ = 1, 19 do fire(pending(rec, 500)[1]) end
+    lu.assertEquals(#rec.posts, 0)            -- still waiting after 9.5 s
+    fire(pending(rec, 500)[1])
+    lu.assertEquals(#pending(rec, 500), 0)
+    lu.assertEquals(#rec.posts, 1)            -- after 10 s: one write, as long as WLED allows
     lu.assertEquals(tt(rec.posts[1]), 655)
 end
