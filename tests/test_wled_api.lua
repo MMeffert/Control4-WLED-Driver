@@ -18,6 +18,18 @@ function TestWLEDApi:test_build_on_payload_with_brightness_and_transition()
     lu.assertTrue(p:find('"tt":5') ~= nil)
 end
 
+function TestWLEDApi:test_on_write_also_turns_master_power_on()
+    local p = api.build_write({segment_id=0, on=true, bri=100})
+    local obj = require('dkjson').decode(p)
+    lu.assertEquals(obj.on, true)
+    lu.assertEquals(obj.seg[1].on, true)
+end
+
+function TestWLEDApi:test_off_and_level_only_writes_leave_master_power_alone()
+    lu.assertNil(require('dkjson').decode(api.build_write({segment_id=0, on=false})).on)
+    lu.assertNil(require('dkjson').decode(api.build_write({segment_id=0, bri=50})).on)
+end
+
 function TestWLEDApi:test_build_cct_payload()
     local p = api.build_write({segment_id=1, cct=127, transition_ms=0})
     lu.assertTrue(p:find('"id":1') ~= nil)

@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file. Format: [Ke
 - Requires Control4 OS 3.3.0 or later (`minimum_os_version`), for the Light v2 color and brightness-target API.
 
 ### Fixed
+- Turning the light on from Control4 works when WLED's own power is switched off. Writes that turn a segment on
+  now also switch WLED's master power on (before, only the segment was turned on and the strip stayed dark).
 - Timed fades from Control4 programming last the time set. `Ramp to level` read its time from a parameter Control4
   does not send, so it was instant; it now reads `TIME` (milliseconds).
 - Fades longer than 65.5 seconds are sent to WLED in steps about a minute apart, because WLED wraps longer fade
