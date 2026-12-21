@@ -37,6 +37,9 @@ function M.build_write(opts)
     if opts.bri ~= nil then seg.bri = opts.bri end
     if opts.cct ~= nil then seg.cct = opts.cct end
     local root = { seg = { seg } }
+    -- Lighting a segment also switches WLED's master power on: with the master off, a segment
+    -- that is "on" stays dark. Turning a segment off leaves the master alone (other segments).
+    if opts.on == true then root.on = true end
     if opts.transition_ms ~= nil then
         local units = math.floor(math.max(0, opts.transition_ms) / 100)
         root.tt = math.min(units, M.MAX_TRANSITION_UNITS)
